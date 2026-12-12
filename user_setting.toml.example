@@ -1,0 +1,14 @@
+# YNDenc CLI 設定例。user_setting.toml にコピーして使う。
+# CLIオプションを指定した場合はそちらが優先される。
+
+preset = "omakase"        # omakase | quality | size | audio
+# max_height = 720        # 出力の高さ上限
+# target_fps = 30         # 出力fps（上限60）
+keep_60fps = true         # false で60fps素材を30fps化
+# crf = 18
+# max_video_bitrate_kbps = 12000
+# audio_bitrate_kbps = 192
+unify_sample_rate_48k = false
+two_pass = false
+audio_offset_ms = 0
+hardware = "none"         # none | nvenc | qsv | amf
