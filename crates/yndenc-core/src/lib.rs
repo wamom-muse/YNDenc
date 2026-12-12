@@ -25,6 +25,15 @@ pub struct ProbeInfo {
     pub is_vfr: bool,
     pub duration_secs: f64,
     pub video_codec: String,
+    #[serde(default)]
+    pub pix_fmt: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// ffprobe format_name, e.g. "mov,mp4,m4a,3gp,3g2,mj2".
+    #[serde(default)]
+    pub container: Option<String>,
+    #[serde(default)]
+    pub file_size_bytes: Option<u64>,
     pub color_space: Option<String>,
     pub color_transfer: Option<String>,
     pub color_primaries: Option<String>,
@@ -116,6 +125,10 @@ pub fn parse_probe_json(json: &str) -> Result<ProbeInfo, String> {
         is_vfr,
         duration_secs,
         video_codec: video["codec_name"].as_str().unwrap_or("").to_owned(),
+        pix_fmt: opt_str(video, "pix_fmt"),
+        profile: opt_str(video, "profile"),
+        container: opt_str(&v["format"], "format_name"),
+        file_size_bytes: v["format"]["size"].as_str().and_then(|x| x.parse().ok()),
         color_space: opt_str(video, "color_space"),
         color_transfer: opt_str(video, "color_transfer"),
         color_primaries: opt_str(video, "color_primaries"),
@@ -215,6 +228,100 @@ impl PostTarget {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialType {
+    #[default]
+    Auto,
+    AnimeMmd,
+    LiveGame,
+}
+impl MaterialType {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "anime" | "anime_mmd" | "mmd" => Some(Self::AnimeMmd),
+            "live" | "live_game" | "game" => Some(Self::LiveGame),
+            _ => None,
+        }
+    }
+    /// libx264 -tune value. Auto falls to the live/game side (spec 4.1).
+    pub fn x264_tune(self) -> &'static str {
+        match self {
+            Self::AnimeMmd => "animation",
+            Self::Auto | Self::LiveGame => "film",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MuxMode {
+    #[default]
+    AutoMux,
+    ForceCopyVideo,
+    ForceReencode,
+}
+impl MuxMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "auto" | "auto_mux" => Some(Self::AutoMux),
+            "copy" | "force_copy" | "force_copy_video" => Some(Self::ForceCopyVideo),
+            "reencode" | "force_reencode" => Some(Self::ForceReencode),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum StillFit {
+    #[default]
+    Pad,
+    Crop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Platform {
+    Niconico,
+    Youtube,
+    X,
+}
+impl Platform {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "nico" | "niconico" => Some(Self::Niconico),
+            "yt" | "youtube" => Some(Self::Youtube),
+            "x" | "twitter" => Some(Self::X),
+            _ => None,
+        }
+    }
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Niconico => "_nico",
+            Self::Youtube => "_yt",
+            Self::X => "_x",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Niconico => "ニコニコ動画",
+            Self::Youtube => "YouTube",
+            Self::X => "X",
+        }
+    }
+    /// Upload size ceiling used for caps/warnings (bytes).
+    /// X is the free-account limit; Premium allows far more.
+    pub fn size_limit_bytes(self) -> Option<u64> {
+        match self {
+            Self::Niconico => Some(6_000_000_000),
+            Self::Youtube => None,
+            Self::X => Some(512_000_000),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EncodeSettings {
@@ -243,6 +350,19 @@ pub struct EncodeSettings {
     pub hdr_tonemap: bool,
     /// Extra ffmpeg arguments appended before the output (detailed mode).
     pub custom_args: Vec<String>,
+    pub material: MaterialType,
+    pub mux_mode: MuxMode,
+    /// Trim window in seconds (None = from start / to end).
+    pub trim_start_secs: Option<f64>,
+    pub trim_end_secs: Option<f64>,
+    /// EBU R128 loudness normalization to about -14 LUFS.
+    pub loudnorm: bool,
+    pub still_fit: StillFit,
+    /// GOP length in seconds (NicoNico 5s here; YouTube official is fps/2).
+    pub gop_seconds: f64,
+    pub b_frames: Option<u8>,
+    /// Size ceiling for the automatic bitrate cap (MB). None = no cap.
+    pub size_limit_mb: Option<f64>,
 }
 
 impl Default for EncodeSettings {
@@ -263,6 +383,15 @@ impl Default for EncodeSettings {
             hardware: HardwareEncoder::None,
             hdr_tonemap: true,
             custom_args: Vec::new(),
+            material: MaterialType::Auto,
+            mux_mode: MuxMode::AutoMux,
+            trim_start_secs: None,
+            trim_end_secs: None,
+            loudnorm: false,
+            still_fit: StillFit::Pad,
+            gop_seconds: 5.0,
+            b_frames: None,
+            size_limit_mb: Some(SIZE_LIMIT_MB),
         }
     }
 }
@@ -303,8 +432,227 @@ pub fn apply_user_setting_toml(settings: &mut EncodeSettings, text: &str) {
                     settings.hardware = h;
                 }
             }
+            "material" => {
+                if let Some(m) = MaterialType::parse(value) {
+                    settings.material = m;
+                }
+            }
+            "mux_mode" => {
+                if let Some(m) = MuxMode::parse(value) {
+                    settings.mux_mode = m;
+                }
+            }
+            "loudnorm" => settings.loudnorm = value == "true",
+            "trim_start" => settings.trim_start_secs = parse_timecode(value),
+            "trim_end" => settings.trim_end_secs = parse_timecode(value),
             _ => {}
         }
+    }
+}
+
+/// Parse "90", "1:30" or "01:02:03.5" into seconds.
+pub fn parse_timecode(s: &str) -> Option<f64> {
+    let parts: Vec<&str> = s.trim().split(':').collect();
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let mut total = 0.0;
+    for part in &parts {
+        total = total * 60.0 + part.parse::<f64>().ok()?;
+    }
+    (total >= 0.0).then_some(total)
+}
+
+/// Duration after trimming.
+pub fn effective_duration(probe: &ProbeInfo, settings: &EncodeSettings) -> f64 {
+    let start = settings.trim_start_secs.unwrap_or(0.0);
+    let end =
+        settings
+            .trim_end_secs
+            .unwrap_or(probe.duration_secs)
+            .min(if probe.duration_secs > 0.0 {
+                probe.duration_secs
+            } else {
+                f64::MAX
+            });
+    (end - start).max(0.0)
+}
+
+// ------------------------------------------------------------- platform ---
+
+/// Derive per-platform settings from the user's base settings (spec 2.2).
+pub fn settings_for_platform(
+    base: &EncodeSettings,
+    platform: Platform,
+    probe: &ProbeInfo,
+) -> EncodeSettings {
+    let mut s = base.clone();
+    match platform {
+        Platform::Niconico => {}
+        Platform::Youtube => {
+            s.size_limit_mb = None;
+            // Keep the original resolution up to 4K, higher bitrate budget.
+            if s.max_height.is_none() {
+                s.keep_original_resolution = true;
+                s.max_height = Some(2160);
+            }
+            if s.crf.is_none() {
+                s.crf = Some(16);
+            }
+            if s.audio_bitrate_kbps.is_none() {
+                s.audio_bitrate_kbps = Some(320);
+            }
+            s.unify_sample_rate_48k = true;
+            // YouTube official: closed GOP of fps/2, 2 consecutive B-frames.
+            s.gop_seconds = 0.5;
+            s.b_frames = Some(2);
+            if s.max_video_bitrate_kbps.is_none() {
+                s.max_video_bitrate_kbps = Some(youtube_recommended_kbps(probe));
+            }
+        }
+        Platform::X => {
+            s.size_limit_mb = Some(512.0);
+            // At most 1080p, light bitrate, fit the free-account size cap.
+            s.max_height = Some(s.max_height.unwrap_or(1080).min(1080));
+            s.keep_original_resolution = false;
+            if s.crf.is_none() {
+                s.crf = Some(20);
+            }
+            if s.audio_bitrate_kbps.is_none() {
+                s.audio_bitrate_kbps = Some(192);
+            }
+            s.unify_sample_rate_48k = true;
+            let duration = effective_duration(probe, &s);
+            let size_cap = if duration > 0.0 {
+                (512_000.0 * 8.0 * 0.99 / duration) as u32
+            } else {
+                25_000
+            };
+            let cap = size_cap.clamp(500, 25_000);
+            s.max_video_bitrate_kbps =
+                Some(s.max_video_bitrate_kbps.map(|c| c.min(cap)).unwrap_or(cap));
+        }
+    }
+    s
+}
+
+/// YouTube official recommended SDR bitrate (kbps) by resolution/fps class.
+fn youtube_recommended_kbps(probe: &ProbeInfo) -> u32 {
+    let short_side = probe.width.min(probe.height);
+    let high_fps = probe.fps > 30.0;
+    match (short_side, high_fps) {
+        (2160.., true) => 68_000,
+        (2160.., false) => 45_000,
+        (1440.., true) => 24_000,
+        (1440.., false) => 16_000,
+        (1080.., true) => 12_000,
+        (1080.., false) => 8_000,
+        (720.., true) => 7_500,
+        (720.., false) => 5_000,
+        (480.., true) => 4_000,
+        (480.., false) => 2_500,
+        _ => 1_500,
+    }
+}
+
+/// Warnings specific to a platform (duration/size guidance).
+pub fn platform_warnings(
+    platform: Platform,
+    probe: &ProbeInfo,
+    settings: &EncodeSettings,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let duration = effective_duration(probe, settings);
+    match platform {
+        Platform::X if duration > 140.0 => warnings.push(format!(
+            "X: {:.0}秒は無料アカウントの140秒制限を超えます（Premiumなら投稿可。切り抜き区間指定も検討してください）",
+            duration
+        )),
+        Platform::Niconico if duration > MAX_DURATION_SECS => {
+            warnings.push("ニコニコ: 6時間を超えているため、そのままでは投稿できません".into())
+        }
+        _ => {}
+    }
+    warnings
+}
+
+// ------------------------------------------------------------------ mux ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MuxDecision {
+    pub copy_video: bool,
+    pub eligible: bool,
+    pub reasons: Vec<String>,
+}
+
+/// Lossless-MUX eligibility (spec 3.2) plus the mode override (3.3).
+pub fn mux_decision(
+    probe: &ProbeInfo,
+    settings: &EncodeSettings,
+    platform: Platform,
+) -> MuxDecision {
+    let mut reasons = Vec::new();
+    let is_mp4 = probe
+        .container
+        .as_deref()
+        .map(|c| c.split(',').any(|f| f == "mp4" || f == "mov"))
+        .unwrap_or(false);
+    if !is_mp4 {
+        reasons.push("MP4コンテナではありません".into());
+    }
+    if probe.video_codec != "h264" {
+        reasons.push(format!(
+            "映像コーデックが{}です（h264以外）",
+            probe.video_codec
+        ));
+    }
+    if probe.pix_fmt.as_deref() != Some("yuv420p") {
+        reasons.push(format!(
+            "ピクセルフォーマットが{}です（yuv420p以外）",
+            probe.pix_fmt.as_deref().unwrap_or("不明")
+        ));
+    }
+    if !probe.width.is_multiple_of(2) || !probe.height.is_multiple_of(2) {
+        reasons.push("解像度が奇数です".into());
+    }
+    if probe.is_vfr {
+        reasons.push("VFR（可変フレームレート）です".into());
+    }
+    if probe.fps > 60.0 {
+        reasons.push(format!("{:.0}fpsで60fpsを超えています", probe.fps));
+    }
+    if settings.trim_start_secs.is_some() || settings.trim_end_secs.is_some() {
+        reasons.push("切り抜き指定があるため再エンコードします（キーフレーム精度のため）".into());
+    }
+    if settings.post_target == PostTarget::Short
+        && !(probe.height >= probe.width && probe.width * 16 == probe.height * 9)
+    {
+        reasons.push("ショート用9:16整形が必要です".into());
+    }
+    if let (Some(limit), Some(size)) = (platform.size_limit_bytes(), probe.file_size_bytes) {
+        if size > limit {
+            reasons.push(format!(
+                "入力サイズ{:.1}GBが{}の上限を超えています",
+                size as f64 / 1e9,
+                platform.label()
+            ));
+        }
+    }
+    let eligible = reasons.is_empty();
+    let copy_video = match settings.mux_mode {
+        MuxMode::AutoMux => eligible,
+        MuxMode::ForceCopyVideo => true,
+        MuxMode::ForceReencode => false,
+    };
+    if copy_video && eligible {
+        reasons.push("仕様に適合しているため映像は無劣化コピーします".into());
+    } else if copy_video && !eligible {
+        reasons.push("警告: 適合条件を満たしていませんが映像コピーを強制します".into());
+    }
+    MuxDecision {
+        copy_video,
+        eligible,
+        reasons,
     }
 }
 
@@ -350,11 +698,15 @@ fn resolve_fps(input_fps: f64, settings: &EncodeSettings) -> f64 {
 
 /// Bitrate ceiling (kbps) so video+audio stays under the 6GB limit.
 pub fn size_limit_cap_kbps(duration_secs: f64, audio_kbps: u32) -> Option<u32> {
+    size_limit_cap_kbps_for(SIZE_LIMIT_MB, duration_secs, audio_kbps)
+}
+
+pub fn size_limit_cap_kbps_for(limit_mb: f64, duration_secs: f64, audio_kbps: u32) -> Option<u32> {
     if duration_secs <= 0.0 {
         return None;
     }
     // 1% headroom for container overhead.
-    let total_kbps = SIZE_LIMIT_MB * 1000.0 * 8.0 * 0.99 / duration_secs;
+    let total_kbps = limit_mb * 1000.0 * 8.0 * 0.99 / duration_secs;
     let video = total_kbps - audio_kbps as f64;
     if video < 100.0 {
         Some(100)
@@ -400,7 +752,7 @@ pub fn resolve(
     };
 
     let fps = resolve_fps(probe.fps, settings);
-    let gop = ((fps * 5.0).round() as u32).max(1); // 5s, safely under the 10s limit
+    let gop = ((fps * settings.gop_seconds).round() as u32).max(1);
     let crf = settings
         .crf
         .unwrap_or_else(|| settings.preset.default_crf());
@@ -410,7 +762,9 @@ pub fn resolve(
 
     let cap = [
         settings.max_video_bitrate_kbps,
-        size_limit_cap_kbps(probe.duration_secs, audio_bitrate_kbps),
+        settings.size_limit_mb.and_then(|mb| {
+            size_limit_cap_kbps_for(mb, effective_duration(probe, settings), audio_bitrate_kbps)
+        }),
     ]
     .into_iter()
     .flatten()
@@ -624,19 +978,26 @@ pub fn build_ffmpeg_args(
     output: &Path,
     probe: &ProbeInfo,
     settings: &EncodeSettings,
+    platform: Platform,
     pass: Option<(u8, &Path)>,
 ) -> Vec<String> {
     let plan = resolve(probe, settings, external_audio.is_some());
+    let copy_video = pass.is_none() && mux_decision(probe, settings, platform).copy_video;
     let mut a: Vec<String> = vec![
         "-hide_banner".into(),
         "-y".into(),
         "-nostats".into(),
         "-progress".into(),
         "pipe:2".into(),
-        "-i".into(),
-        input.to_string_lossy().into_owned(),
     ];
+    if let Some(start) = settings.trim_start_secs {
+        a.extend(["-ss".into(), format!("{start:.3}")]);
+    }
+    a.extend(["-i".into(), input.to_string_lossy().into_owned()]);
     if let Some(audio) = external_audio {
+        if let Some(start) = settings.trim_start_secs {
+            a.extend(["-ss".into(), format!("{start:.3}")]);
+        }
         if settings.audio_offset_ms != 0 {
             a.push("-itsoffset".into());
             a.push(format!("{:.3}", settings.audio_offset_ms as f64 / 1000.0));
@@ -659,61 +1020,70 @@ pub fn build_ffmpeg_args(
         ]);
     }
 
-    a.extend(["-vf".into(), plan.video_filter.clone()]);
+    if copy_video {
+        // Lossless MUX: keep the video bitstream, only redo the audio.
+        a.extend(["-c:v".into(), "copy".into()]);
+    } else {
+        a.extend(["-vf".into(), plan.video_filter.clone()]);
 
-    match settings.hardware {
-        HardwareEncoder::None => {
-            a.extend(["-c:v".into(), "libx264".into()]);
-            a.extend([
-                "-preset".into(),
-                if settings.preset == Preset::Quality {
-                    "slow".into()
-                } else {
-                    "medium".into()
-                },
-            ]);
-            a.extend(["-crf".into(), plan.crf.to_string()]);
-            a.extend(["-coder".into(), "1".into()]); // CABAC (official)
-            a.extend(["-flags".into(), "+cgop".into()]); // closed GOP
+        match settings.hardware {
+            HardwareEncoder::None => {
+                a.extend(["-c:v".into(), "libx264".into()]);
+                a.extend([
+                    "-preset".into(),
+                    if settings.preset == Preset::Quality {
+                        "slow".into()
+                    } else {
+                        "medium".into()
+                    },
+                ]);
+                a.extend(["-crf".into(), plan.crf.to_string()]);
+                a.extend(["-coder".into(), "1".into()]); // CABAC (official)
+                a.extend(["-tune".into(), settings.material.x264_tune().into()]);
+                a.extend(["-flags".into(), "+cgop".into()]); // closed GOP
+            }
+            HardwareEncoder::Nvenc => {
+                a.extend(["-c:v".into(), "h264_nvenc".into()]);
+                a.extend(["-preset".into(), "p5".into(), "-rc".into(), "vbr".into()]);
+                a.extend(["-cq".into(), plan.crf.to_string()]);
+            }
+            HardwareEncoder::Qsv => {
+                a.extend(["-c:v".into(), "h264_qsv".into()]);
+                a.extend(["-global_quality".into(), plan.crf.to_string()]);
+            }
+            HardwareEncoder::Amf => {
+                a.extend(["-c:v".into(), "h264_amf".into()]);
+                a.extend([
+                    "-quality".into(),
+                    "quality".into(),
+                    "-rc".into(),
+                    "cqp".into(),
+                    "-qp_i".into(),
+                    plan.crf.to_string(),
+                    "-qp_p".into(),
+                    plan.crf.to_string(),
+                ]);
+            }
         }
-        HardwareEncoder::Nvenc => {
-            a.extend(["-c:v".into(), "h264_nvenc".into()]);
-            a.extend(["-preset".into(), "p5".into(), "-rc".into(), "vbr".into()]);
-            a.extend(["-cq".into(), plan.crf.to_string()]);
+        a.extend(["-profile:v".into(), "high".into()]);
+        a.extend(["-pix_fmt".into(), "yuv420p".into()]);
+        a.extend(["-r".into(), plan.fps.to_string()]);
+        a.extend(["-g".into(), plan.gop.to_string()]);
+        a.extend(["-keyint_min".into(), plan.gop.to_string()]);
+        a.extend(["-sc_threshold".into(), "0".into()]);
+        if let Some(cap) = plan.video_bitrate_cap_kbps {
+            a.extend(["-maxrate".into(), format!("{cap}k")]);
+            a.extend(["-bufsize".into(), format!("{}k", cap * 2)]);
         }
-        HardwareEncoder::Qsv => {
-            a.extend(["-c:v".into(), "h264_qsv".into()]);
-            a.extend(["-global_quality".into(), plan.crf.to_string()]);
-        }
-        HardwareEncoder::Amf => {
-            a.extend(["-c:v".into(), "h264_amf".into()]);
-            a.extend([
-                "-quality".into(),
-                "quality".into(),
-                "-rc".into(),
-                "cqp".into(),
-                "-qp_i".into(),
-                plan.crf.to_string(),
-                "-qp_p".into(),
-                plan.crf.to_string(),
-            ]);
+        // Tag BT.709 limited range so players/NicoNico don't guess wrong.
+        a.extend(["-color_primaries".into(), "bt709".into()]);
+        a.extend(["-color_trc".into(), "bt709".into()]);
+        a.extend(["-colorspace".into(), "bt709".into()]);
+        a.extend(["-color_range".into(), "tv".into()]);
+        if let Some(bf) = settings.b_frames {
+            a.extend(["-bf".into(), bf.to_string()]);
         }
     }
-    a.extend(["-profile:v".into(), "high".into()]);
-    a.extend(["-pix_fmt".into(), "yuv420p".into()]);
-    a.extend(["-r".into(), plan.fps.to_string()]);
-    a.extend(["-g".into(), plan.gop.to_string()]);
-    a.extend(["-keyint_min".into(), plan.gop.to_string()]);
-    a.extend(["-sc_threshold".into(), "0".into()]);
-    if let Some(cap) = plan.video_bitrate_cap_kbps {
-        a.extend(["-maxrate".into(), format!("{cap}k")]);
-        a.extend(["-bufsize".into(), format!("{}k", cap * 2)]);
-    }
-    // Tag BT.709 limited range so players/NicoNico don't guess wrong.
-    a.extend(["-color_primaries".into(), "bt709".into()]);
-    a.extend(["-color_trc".into(), "bt709".into()]);
-    a.extend(["-colorspace".into(), "bt709".into()]);
-    a.extend(["-color_range".into(), "tv".into()]);
 
     if want_audio {
         // Official: video and audio must be the same length. Pad short
@@ -727,7 +1097,10 @@ pub fn build_ffmpeg_args(
                 -settings.audio_offset_ms as f64 / 1000.0
             ));
         }
-        if probe.duration_secs > 0.0 {
+        if settings.loudnorm {
+            audio_filters.push("loudnorm=I=-14:TP=-1.5:LRA=11".to_owned());
+        }
+        if effective_duration(probe, settings) > 0.0 {
             audio_filters.push("apad".to_owned());
         }
         if !audio_filters.is_empty() {
@@ -750,8 +1123,9 @@ pub fn build_ffmpeg_args(
         ]);
     }
 
-    if probe.duration_secs > 0.0 && pass.map(|(p, _)| p) != Some(1) {
-        a.extend(["-t".into(), format!("{:.3}", probe.duration_secs)]);
+    let out_duration = effective_duration(probe, settings);
+    if out_duration > 0.0 {
+        a.extend(["-t".into(), format!("{out_duration:.3}")]);
     }
     a.extend(settings.custom_args.iter().cloned());
 
@@ -791,6 +1165,25 @@ pub fn is_audio_path(path: &Path) -> bool {
     )
 }
 
+pub fn is_image_path(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "bmp")
+    )
+}
+
+/// Output path for a platform target: `<stem>_nico.mp4` etc.
+pub fn platform_output_path(input: &Path, platform: Platform) -> PathBuf {
+    let stem = input
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "output".into());
+    input.with_file_name(format!("{stem}{}.mp4", platform.suffix()))
+}
+
 pub fn is_video_path(path: &Path) -> bool {
     matches!(
         path.extension()
@@ -799,6 +1192,222 @@ pub fn is_video_path(path: &Path) -> bool {
             .as_deref(),
         Some("mp4" | "mkv" | "avi" | "mov" | "webm" | "m4v" | "ts" | "wmv" | "flv")
     )
+}
+
+// ----------------------------------------------------------- still image ---
+
+/// Still image + audio -> video (spec 5). `probe` describes the image;
+/// its duration must already be set to the audio length by the caller.
+pub fn build_still_image_args(
+    image: &Path,
+    audio: &Path,
+    output: &Path,
+    probe: &ProbeInfo,
+    settings: &EncodeSettings,
+    platform: Platform,
+) -> Vec<String> {
+    let (canvas_w, canvas_h) = if settings.post_target == PostTarget::Short {
+        (1080, 1920)
+    } else if settings.max_height == Some(720) {
+        (1280, 720)
+    } else {
+        (1920, 1080)
+    };
+    let fit_filter = match settings.still_fit {
+        StillFit::Pad => format!(
+            "scale={canvas_w}:{canvas_h}:flags=lanczos:force_original_aspect_ratio=decrease,             pad={canvas_w}:{canvas_h}:(ow-iw)/2:(oh-ih)/2"
+        ),
+        StillFit::Crop => format!(
+            "scale={canvas_w}:{canvas_h}:flags=lanczos:force_original_aspect_ratio=increase,             crop={canvas_w}:{canvas_h}"
+        ),
+    };
+    let audio_kbps = settings
+        .audio_bitrate_kbps
+        .unwrap_or_else(|| settings.preset.default_audio_kbps());
+    let crf = settings
+        .crf
+        .unwrap_or_else(|| settings.preset.default_crf());
+    let mut a: Vec<String> = vec![
+        "-hide_banner".into(),
+        "-y".into(),
+        "-nostats".into(),
+        "-progress".into(),
+        "pipe:2".into(),
+        "-loop".into(),
+        "1".into(),
+        "-framerate".into(),
+        "30".into(),
+        "-i".into(),
+        image.to_string_lossy().into_owned(),
+    ];
+    if let Some(start) = settings.trim_start_secs {
+        a.extend(["-ss".into(), format!("{start:.3}")]);
+    }
+    a.extend(["-i".into(), audio.to_string_lossy().into_owned()]);
+    a.extend(["-map".into(), "0:v:0".into(), "-map".into(), "1:a:0".into()]);
+    a.extend([
+        "-vf".into(),
+        format!("{fit_filter},setsar=1,format=yuv420p"),
+    ]);
+    a.extend(["-c:v".into(), "libx264".into()]);
+    a.extend(["-preset".into(), "medium".into()]);
+    a.extend(["-tune".into(), settings.material.x264_tune().into()]);
+    a.extend(["-crf".into(), crf.to_string()]);
+    a.extend(["-coder".into(), "1".into(), "-flags".into(), "+cgop".into()]);
+    a.extend(["-profile:v".into(), "high".into()]);
+    a.extend(["-pix_fmt".into(), "yuv420p".into()]);
+    a.extend(["-r".into(), "30".into()]);
+    a.extend([
+        "-g".into(),
+        "150".into(),
+        "-keyint_min".into(),
+        "150".into(),
+    ]);
+    a.extend(["-sc_threshold".into(), "0".into()]);
+    a.extend(["-color_primaries".into(), "bt709".into()]);
+    a.extend(["-color_trc".into(), "bt709".into()]);
+    a.extend(["-colorspace".into(), "bt709".into()]);
+    a.extend(["-color_range".into(), "tv".into()]);
+    let mut audio_filters = Vec::new();
+    if settings.loudnorm {
+        audio_filters.push("loudnorm=I=-14:TP=-1.5:LRA=11".to_owned());
+    }
+    audio_filters.push("apad".to_owned());
+    a.extend(["-af".into(), audio_filters.join(",")]);
+    a.extend(["-c:a".into(), "aac".into()]);
+    a.extend(["-profile:a".into(), "aac_low".into()]);
+    a.extend(["-b:a".into(), format!("{audio_kbps}k")]);
+    a.extend(["-ar".into(), "48000".into(), "-ac".into(), "2".into()]);
+    let duration = effective_duration(probe, settings);
+    if duration > 0.0 {
+        a.extend(["-t".into(), format!("{duration:.3}")]);
+    }
+    a.extend(settings.custom_args.iter().cloned());
+    let _ = platform;
+    a.extend(["-movflags".into(), "+faststart".into()]);
+    a.push(output.to_string_lossy().into_owned());
+    a
+}
+
+// ---------------------------------------------------------------- themes ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Theme {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub author: String,
+    pub messages: std::collections::BTreeMap<String, String>,
+}
+
+impl Theme {
+    pub fn message<'a>(&'a self, key: &str) -> &'a str {
+        self.messages.get(key).map(String::as_str).unwrap_or("")
+    }
+}
+
+fn theme(id: &str, name: &str, messages: &[(&str, &str)]) -> Theme {
+    Theme {
+        id: id.into(),
+        name: name.into(),
+        author: "yandenc".into(),
+        messages: messages
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    }
+}
+
+/// Built-in voice themes (spec 7). Custom themes use the same JSON schema.
+pub fn builtin_themes() -> Vec<Theme> {
+    vec![
+        theme(
+            "yandere",
+            "ヤンデレ",
+            &[
+                ("idle_ready", "ほら、動画を持ってきて。他のツールじゃなくて、ちゃんと私に見せてね？"),
+                ("analyzing", "中身を隅々まで調べているよ……変なところ、隠してないよね？"),
+                ("mux_fast_path", "あら、もう形になってるんだ。余計な寄り道はしないで、声だけ綺麗に繋ぎ直してあげるね。"),
+                ("multi_target_start", "ニコニコもYouTubeもXも、全部私が完璧に仕上げてあげる。どこに出しても恥ずかしくないようにね。"),
+                ("encoding", "今、あなたの動画を仕上げているところ。じっと見ててね、目を離しちゃダメだよ？"),
+                ("encoding_done", "終わったよ……ほら、ちゃんと綺麗になったでしょ？ もう他の子に目移りしないでね。"),
+                ("error_recovered", "危なかったね……でも大丈夫、私がちゃんと直しておいたから。安心して続きをどうぞ。"),
+                ("cancelled", "止めちゃうの？ ……わかった、あなたの言う通りにはするけど、次は最後まで付き合ってね。"),
+            ],
+        ),
+        theme(
+            "tsundere",
+            "ツンデレ",
+            &[
+                ("idle_ready", "べ、別にあなたの動画なんて見たくないけど……持ってきたなら仕方ない、置いていきなさいよ。"),
+                ("analyzing", "中身を確認してるだけよ。勘違いしないでよね。"),
+                ("mux_fast_path", "ふん、もう出来上がってるじゃない。声だけ直してあげる。感謝しなさいよね。"),
+                ("multi_target_start", "全部まとめてやるわよ。……あんたのためじゃないんだからね！"),
+                ("encoding", "エンコード中よ。じっと待ってなさい。"),
+                ("encoding_done", "で、できたわよ。……綺麗に仕上がったでしょ。少しは褒めてもいいのよ？"),
+                ("error_recovered", "ちょっと転んだだけよ。もう直したから、気にしないで続けなさい。"),
+                ("cancelled", "止めるの？ ふん、勝手にしなさいよ。"),
+            ],
+        ),
+        theme(
+            "normal",
+            "ノーマル",
+            &[
+                ("idle_ready", "動画ファイルをドロップしてください。"),
+                ("analyzing", "入力を解析しています。"),
+                ("mux_fast_path", "映像は仕様に適合しているため、無劣化でコピーします。"),
+                ("multi_target_start", "選択されたターゲットを順にエンコードします。"),
+                ("encoding", "エンコード中です。"),
+                ("encoding_done", "エンコードが完了しました。"),
+                ("error_recovered", "一部でエラーが発生しましたが、処理を継続しました。"),
+                ("cancelled", "キャンセルしました。"),
+            ],
+        ),
+    ]
+}
+
+pub fn theme_by_id(id: &str) -> Theme {
+    builtin_themes()
+        .into_iter()
+        .find(|t| t.id == id)
+        .unwrap_or_else(|| builtin_themes().remove(2))
+}
+
+pub fn parse_theme_json(json: &str) -> Result<Theme, String> {
+    serde_json::from_str(json).map_err(|e| format!("テーマJSONの解析に失敗: {e}"))
+}
+
+// --------------------------------------------------------------- presets ---
+
+/// A saved combination of targets + settings + theme (spec 6).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MyPreset {
+    pub name: String,
+    pub targets: Vec<Platform>,
+    pub settings: EncodeSettings,
+    #[serde(default = "default_theme_id")]
+    pub theme: String,
+}
+
+fn default_theme_id() -> String {
+    "yandere".into()
+}
+
+pub fn presets_to_json(presets: &[MyPreset]) -> Result<String, String> {
+    serde_json::to_string_pretty(presets).map_err(|e| e.to_string())
+}
+
+pub fn presets_from_json(json: &str) -> Result<Vec<MyPreset>, String> {
+    serde_json::from_str(json).map_err(|e| format!("プリセットJSONの解析に失敗: {e}"))
+}
+
+/// Insert or replace a preset by name.
+pub fn upsert_preset(presets: &mut Vec<MyPreset>, preset: MyPreset) {
+    if let Some(existing) = presets.iter_mut().find(|p| p.name == preset.name) {
+        *existing = preset;
+    } else {
+        presets.push(preset);
+    }
 }
 
 // ------------------------------------------------------------- progress ---
@@ -943,6 +1552,28 @@ pub fn probe_file(path: &Path) -> Result<ProbeInfo, String> {
     parse_probe_json(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Duration of any media file (audio-only files have no video stream,
+/// so they cannot go through [`probe_file`]).
+pub fn probe_duration(path: &Path) -> Result<f64, String> {
+    let out = Command::new(find_binary("ffprobe"))
+        .args(["-v", "error", "-show_format", "-of", "json"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("ffprobe を起動できません: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "ffprobe が失敗しました: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("ffprobe JSON parse error: {e}"))?;
+    v["format"]["duration"]
+        .as_str()
+        .and_then(|d| d.parse::<f64>().ok())
+        .ok_or_else(|| "尺を取得できませんでした".to_owned())
+}
+
 /// Spawn ffmpeg with piped stderr (progress + log). The caller reads stderr,
 /// feeds lines to [`ProgressParser`], and may kill the child to cancel.
 pub fn spawn_encode(args: &[String]) -> io::Result<Child> {
@@ -971,6 +1602,10 @@ mod tests {
             is_vfr: false,
             duration_secs: 240.0,
             video_codec: "h264".into(),
+            pix_fmt: Some("yuv420p".into()),
+            profile: Some("High".into()),
+            container: Some("mov,mp4,m4a,3gp,3g2,mj2".into()),
+            file_size_bytes: Some(100_000_000),
             color_space: Some("bt709".into()),
             color_transfer: Some("bt709".into()),
             color_primaries: Some("bt709".into()),
@@ -1111,12 +1746,17 @@ mod tests {
 
     #[test]
     fn command_has_niconico_basics() {
+        let settings = EncodeSettings {
+            mux_mode: MuxMode::ForceReencode,
+            ..Default::default()
+        };
         let args = build_ffmpeg_args(
             Path::new("入力 動画.mp4"),
             None,
             Path::new("out.mp4"),
             &probe(),
-            &EncodeSettings::default(),
+            &settings,
+            Platform::Niconico,
             None,
         );
         let joined = args.join(" ");
@@ -1149,6 +1789,7 @@ mod tests {
             Path::new("out.mp4"),
             &probe(),
             &s,
+            Platform::Niconico,
             None,
         );
         let joined = args.join(" ");
@@ -1181,6 +1822,119 @@ mod tests {
         assert!((snap.eta_secs(10.0).unwrap() - 8.0 / 1.5).abs() < 0.001);
         let end = parser.feed_line("progress=end").unwrap();
         assert!(end.done);
+    }
+
+    #[test]
+    fn mux_auto_copies_eligible_mp4() {
+        let args = build_ffmpeg_args(
+            Path::new("in.mp4"),
+            Some(Path::new("voice.wav")),
+            Path::new("out.mp4"),
+            &probe(),
+            &EncodeSettings::default(),
+            Platform::Niconico,
+            None,
+        );
+        assert!(args.join(" ").contains("-c:v copy"));
+        // VFR input falls back to re-encode.
+        let mut p = probe();
+        p.is_vfr = true;
+        let d = mux_decision(&p, &EncodeSettings::default(), Platform::Niconico);
+        assert!(!d.copy_video && !d.eligible);
+        // ForceCopy overrides with a warning reason.
+        let s = EncodeSettings {
+            mux_mode: MuxMode::ForceCopyVideo,
+            ..Default::default()
+        };
+        let d = mux_decision(&p, &s, Platform::Niconico);
+        assert!(d.copy_video);
+        assert!(d.reasons.iter().any(|r| r.contains("警告")));
+    }
+
+    #[test]
+    fn platform_settings_differ() {
+        let p = probe();
+        let yt = settings_for_platform(&EncodeSettings::default(), Platform::Youtube, &p);
+        assert_eq!(yt.audio_bitrate_kbps, Some(320));
+        assert_eq!(yt.gop_seconds, 0.5);
+        assert_eq!(yt.b_frames, Some(2));
+        assert!(yt.size_limit_mb.is_none());
+        let x = settings_for_platform(&EncodeSettings::default(), Platform::X, &p);
+        assert_eq!(x.max_height, Some(1080));
+        assert_eq!(x.size_limit_mb, Some(512.0));
+        assert!(platform_warnings(Platform::X, &p, &x)
+            .iter()
+            .any(|w| w.contains("140秒")));
+    }
+
+    #[test]
+    fn material_tune_and_loudnorm_and_trim() {
+        let s = EncodeSettings {
+            material: MaterialType::AnimeMmd,
+            loudnorm: true,
+            trim_start_secs: parse_timecode("0:10"),
+            trim_end_secs: parse_timecode("0:40"),
+            mux_mode: MuxMode::ForceReencode,
+            ..Default::default()
+        };
+        assert_eq!(s.trim_start_secs, Some(10.0));
+        assert_eq!(effective_duration(&probe(), &s), 30.0);
+        let args = build_ffmpeg_args(
+            Path::new("in.mp4"),
+            None,
+            Path::new("out.mp4"),
+            &probe(),
+            &s,
+            Platform::Niconico,
+            None,
+        );
+        let joined = args.join(" ");
+        assert!(joined.contains("-tune animation"));
+        assert!(joined.contains("loudnorm=I=-14"));
+        assert!(joined.contains("-ss 10.000"));
+        assert!(joined.contains("-t 30.000"));
+    }
+
+    #[test]
+    fn still_image_args_and_themes_and_presets() {
+        let mut p = probe();
+        p.width = 800;
+        p.height = 600;
+        p.duration_secs = 95.0;
+        let args = build_still_image_args(
+            Path::new("jacket.png"),
+            Path::new("song.wav"),
+            Path::new("out.mp4"),
+            &p,
+            &EncodeSettings::default(),
+            Platform::Niconico,
+        );
+        let joined = args.join(" ");
+        assert!(joined.contains("-loop 1"));
+        assert!(joined.contains("pad=1920:1080"));
+        assert!(joined.contains("-t 95.000"));
+
+        let yandere = theme_by_id("yandere");
+        assert!(yandere.message("encoding_done").contains("目移り"));
+        assert_eq!(theme_by_id("unknown").id, "normal");
+        let custom =
+            parse_theme_json(r#"{"id":"mine","name":"自作","messages":{"encoding_done":"done"}}"#)
+                .unwrap();
+        assert_eq!(custom.message("encoding_done"), "done");
+
+        let mut presets = Vec::new();
+        upsert_preset(
+            &mut presets,
+            MyPreset {
+                name: "同時出力".into(),
+                targets: vec![Platform::Niconico, Platform::Youtube],
+                settings: EncodeSettings::default(),
+                theme: "yandere".into(),
+            },
+        );
+        let json = presets_to_json(&presets).unwrap();
+        let back = presets_from_json(&json).unwrap();
+        assert_eq!(back[0].targets.len(), 2);
     }
 
     #[test]

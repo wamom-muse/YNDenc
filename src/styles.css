@@ -30,3 +30,17 @@ footer { font-size: 12px; opacity: .7; margin-top: 24px; }
 .assessment { margin-top: 10px; font-size: 13px; text-align: left; white-space: pre-wrap; border-top: 1px solid #8884; padding-top: 10px; }
 .assessment .kind { font-weight: 700; }
 .assessment .warn { color: #e5484d; }
+.theme-message { font-size: 14px; min-height: 1.5em; margin: 12px 0 0; }
+.steps { display: flex; gap: 8px; list-style: none; padding: 0; margin: 8px 0 0; font-size: 13px; }
+.steps li { flex: 1; text-align: center; padding: 6px 2px; border-radius: 8px; background: #8882; opacity: .65; }
+.steps li.active { background: #4a9eff; color: #fff; opacity: 1; font-weight: 600; }
+.checks { display: flex; gap: 16px; flex-wrap: wrap; }
+.checks label.check { margin: 4px 0; }
+.preset-row { display: flex; gap: 8px; margin: 8px 0; }
+.preset-row select, .preset-row input { flex: 1; }
+.preset-row button { padding: 8px 14px; border-radius: 8px; border: 1px solid #8888; background: transparent; color: inherit; cursor: pointer; white-space: nowrap; }
+.wizard-nav { display: flex; gap: 8px; margin-top: 20px; }
+.wizard-nav button { padding: 10px 18px; border-radius: 8px; border: 1px solid #8888; background: transparent; color: inherit; cursor: pointer; }
+.wizard-nav button.primary { background: #4a9eff; border-color: #4a9eff; color: #fff; font-weight: 600; flex: 1; }
+.wizard-nav button:disabled { opacity: .45; cursor: default; }
+#results { font-size: 13px; padding-left: 20px; word-break: break-all; }

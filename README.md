@@ -5,10 +5,16 @@
 
 - 外部ツールは `ffprobe`（入力解析）＋ `ffmpeg`（前処理・エンコード・MUX）の2バイナリのみ
 - GUI（Tauri: Rust + 軽量Webフロントエンド）と CLI が同じ Rust コアを共有
-- 仕様書: [docs/spec.md](docs/spec.md)（公式仕様との照合メモ: [docs/niconico-spec-notes.md](docs/niconico-spec-notes.md)）
+- 仕様書: [docs/spec.md](docs/spec.md) / [docs/spec-v0.2.md](docs/spec-v0.2.md)（公式仕様との照合メモ: [docs/niconico-spec-notes.md](docs/niconico-spec-notes.md)）
 
-## できること（MVP）
+## できること
 
+- **ウィザードGUI（デフォルト）** とワークベンチ型GUIの切替、対話型CUI（`--interactive`）
+- **マルチターゲット一括エンコード**: ニコニコ／YouTube／X 同時出力（`_nico` / `_yt` / `_x`）、1つ失敗しても残りを継続
+- **無劣化MUX**: 適合MP4は映像コピーで音声だけ差し替え（自動判定／強制／常に再エンコード）
+- **静止画＋音声**から楽曲動画を生成（1920x1080、黒帯／クロップ）
+- 素材タイプ別チューニング（アニメ・MMD / 実写・ゲーム）、切り抜き区間指定、ラウドネス調整（-14 LUFS）
+- マイプリセット保存（JSON）、口調テーマ（ヤンデレ／ツンデレ／ノーマル）、完了通知・完了後スリープ／シャットダウン予約
 - 動画のドラッグ＆ドロップ、映像＋音声の同時ドロップによる**音声差し替え**
 - 質問レベル切替: おまかせ（すこし）／こだわり（ふつう）／詳細（おおい）
 - ニコニコ公式推奨準拠の自動判定: H.264 High / yuv420p / BT.709 / CABAC、元のfpsを維持してCFR化（60fps超は整数で割る）、推奨解像度1920x1080（縦長1080x1920）以下へ自動縮小、Closed GOP 5秒、AAC-LC 2ch 192kbps、48kHz超はダウンサンプル
@@ -40,7 +46,9 @@ cargo test --workspace
 
 # CLIを試す
 cargo run -p yndenc-cli -- input.mp4
-cargo run -p yndenc-cli -- input.mp4 voice.wav --preset quality --height 720
+cargo run -p yndenc-cli -- input.mp4 voice.wav --targets nico,yt,x --material anime
+cargo run -p yndenc-cli -- jacket.png song.wav
+cargo run -p yndenc-cli -- --interactive
 
 # GUI（初回のみアイコン生成と依存取得）
 npm install
