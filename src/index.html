@@ -7,202 +7,310 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <header>
-    <h1>YNDenc <span class="sub">やんでれんこ（仮）</span></h1>
+  <header class="app-header">
+    <h1>YNDenc <span class="sub">やんでれんこ</span></h1>
     <p id="binary-status" class="status">ffmpeg を確認中…</p>
+    <div class="header-buttons">
+      <button id="mode-toggle">ワークベンチ</button>
+      <button id="settings-toggle">設定</button>
+    </div>
   </header>
-
-  <div class="segmented" id="ui-mode">
-    <button data-mode="wizard" class="active">ウィザード</button>
-    <button data-mode="workbench">ワークベンチ</button>
-  </div>
   <p id="theme-message" class="theme-message"></p>
-  <ol id="step-indicator" class="steps">
-    <li data-step="1" class="active">1. 素材</li>
-    <li data-step="2">2. 質問</li>
-    <li data-step="3">3. 実行</li>
-    <li data-step="4">4. 完了</li>
-  </ol>
+  <p id="error" class="error" hidden></p>
 
-  <section data-step="1">
-    <div id="drop-zone">
-      <p class="drop-title">ここに素材をドラッグ＆ドロップ</p>
-      <p class="drop-hint">動画単体 / 動画＋音声（差し替え）/ 静止画＋音声（楽曲動画）に対応</p>
-      <div id="input-info" class="input-info" hidden></div>
+  <main>
+    <!-- 画面1: 素材ドロップ -->
+    <section class="screen" id="screen-1">
+      <div id="drop-zone" class="drop-zone">
+        <p class="drop-title">ここに素材をなげる</p>
+        <div class="drop-patterns">
+          <figure>
+            <img src="assets/icon-video.png" alt="" />
+            <figcaption>動画<br /><small>(mp4, avi, mov…)</small></figcaption>
+          </figure>
+          <figure>
+            <img src="assets/icon-video-audio.png" alt="" />
+            <figcaption>音声差しかえ＋エンコ</figcaption>
+          </figure>
+          <figure>
+            <img src="assets/icon-image-audio.png" alt="" />
+            <figcaption>画像を動画に</figcaption>
+          </figure>
+        </div>
+      </div>
+      <details class="manual-input">
+        <summary>パスを直接入力</summary>
+        <label>動画 / 静止画ファイル
+          <input id="input-path" type="text" placeholder="パスを入力" />
+        </label>
+        <label>差し替え音声 / 静止画の音声（任意）
+          <input id="audio-path" type="text" placeholder="なし" />
+        </label>
+        <label>出力先ファイル（任意・単一ターゲット時のみ）
+          <input id="output-path" type="text" placeholder="未指定なら自動" />
+        </label>
+      </details>
+    </section>
+
+    <!-- 画面2: 入力素材の確認 -->
+    <section class="screen" id="screen-2" hidden>
+      <div class="input-card">
+        <div class="input-row">
+          <img id="input-icon" src="assets/icon-video.png" alt="" />
+          <div id="input-info" class="input-info">素材がまだありません</div>
+        </div>
+        <div class="input-row" id="audio-row" hidden>
+          <img src="assets/icon-audio.png" alt="" />
+          <div id="audio-info" class="input-info"></div>
+        </div>
+      </div>
       <div id="assessment" class="assessment" hidden></div>
-    </div>
-    <div class="paths">
-      <label>動画 / 静止画ファイル
-        <input id="input-path" type="text" placeholder="パスを直接入力もできます" />
-      </label>
-      <label>差し替え音声 / 静止画の音声（任意）
-        <input id="audio-path" type="text" placeholder="なし" />
-      </label>
-      <label>出力先（任意・単一ターゲット時のみ）
-        <input id="output-path" type="text" placeholder="未指定なら自動（複数ターゲットは _nico/_yt/_x）" />
-      </label>
-    </div>
-  </section>
+    </section>
 
-  <section data-step="2">
-    <h2>投稿先（複数選択可）</h2>
-    <div class="checks" id="targets">
-      <label class="check"><input type="checkbox" value="niconico" checked /> ニコニコ動画</label>
-      <label class="check"><input type="checkbox" value="youtube" /> YouTube</label>
-      <label class="check"><input type="checkbox" value="x" /> X</label>
-    </div>
+    <!-- 画面3: 動画タイプ選択 -->
+    <section class="screen" id="screen-3" hidden>
+      <h2 class="screen-title">動画のタイプを選んでください</h2>
+      <div class="option-list" id="material">
+        <div class="option-row">
+          <button data-material="auto" class="option-button active">おまかせ</button>
+          <p>とりあえずこれ選んどけ</p>
+        </div>
+        <div class="option-row">
+          <button data-material="anime_mmd" class="option-button">アニメ・MMD</button>
+          <p>2Dアニメ、立ち絵劇場、MMD、Vtuberモデルなど。輪郭のにじみなどを抑える</p>
+        </div>
+        <div class="option-row">
+          <button data-material="live_game" class="option-button">実写・ゲーム</button>
+          <p>実写映像、3Dゲーム、激しいカメラワークなど。動きの追従を優先</p>
+        </div>
+      </div>
+    </section>
 
-    <h2>素材タイプ</h2>
-    <div class="segmented" id="material">
-      <button data-material="auto" class="active">おまかせ</button>
-      <button data-material="anime_mmd">アニメ・MMD</button>
-      <button data-material="live_game">実写・ゲーム</button>
-    </div>
+    <!-- 質問画面（こだわり / 詳細のとき1項目ずつ） -->
+    <section class="screen" id="screen-questions" hidden>
+      <h2 class="screen-title" id="question-title">質問</h2>
+      <div id="question-slot" class="question-slot"></div>
+      <p id="question-progress" class="question-progress"></p>
+    </section>
 
-    <h2>質問レベル</h2>
-    <div class="segmented" id="level">
-      <button data-level="omakase" class="active">おまかせ（すこし）</button>
-      <button data-level="kodawari">こだわり（ふつう）</button>
-      <button data-level="detailed">詳細（おおい）</button>
-    </div>
+    <!-- 画面4: 投稿先選択 -->
+    <section class="screen" id="screen-4" hidden>
+      <h2 class="screen-title">どこに投稿しますか？</h2>
+      <div class="target-cards" id="targets">
+        <button class="target-card selected" data-target="niconico">
+          <img src="assets/icon-niconico.png" alt="" /><span>ニコニコ</span>
+        </button>
+        <button class="target-card" data-target="youtube">
+          <img src="assets/icon-youtube.png" alt="" /><span>Youtube</span>
+        </button>
+        <button class="target-card" data-target="x">
+          <img src="assets/icon-x.png" alt="" /><span>Twitter</span>
+        </button>
+      </div>
+      <div id="target-notes" class="target-notes"></div>
+    </section>
 
-    <div id="kodawari-fields" hidden>
-      <label>プリセット
-        <select id="preset">
-          <option value="omakase">おまかせ</option>
-          <option value="quality">画質優先</option>
-          <option value="size">容量優先</option>
-          <option value="audio">音質優先</option>
-        </select>
-      </label>
-      <label>ニコニコ投稿区分
-        <select id="post-target">
-          <option value="auto">自動判定（縦長・180秒以内ならショート）</option>
-          <option value="normal">通常投稿</option>
-          <option value="short">ショート用に9:16へパディング</option>
-        </select>
-      </label>
-      <label>出力解像度（短辺の上限）
-        <select id="max-height">
-          <option value="">自動（ターゲット別）</option>
-          <option value="1080">1080p</option>
-          <option value="720">720p</option>
-          <option value="480">480p</option>
-        </select>
-      </label>
-      <label class="check"><input id="keep-60" type="checkbox" checked /> 60fpsを維持する（外すと30fps化）</label>
-      <label class="check"><input id="loudnorm" type="checkbox" /> ラウドネス調整（-14 LUFS前後）</label>
-      <label>無劣化MUX
-        <select id="mux-mode">
-          <option value="auto_mux">自動（適合すれば映像コピー）</option>
-          <option value="force_copy_video">映像コピーを強制</option>
-          <option value="force_reencode">常に再エンコード</option>
-        </select>
-      </label>
-      <label>静止画の整形
-        <select id="still-fit">
-          <option value="pad">黒帯レターボックス</option>
-          <option value="crop">クロップ</option>
-        </select>
-      </label>
-      <label>ハードウェアエンコード
-        <select id="hardware">
-          <option value="none">使わない（libx264）</option>
-          <option value="nvenc">NVENC (NVIDIA)</option>
-          <option value="qsv">QSV (Intel)</option>
-          <option value="amf">AMF (AMD)</option>
-        </select>
-      </label>
-    </div>
+    <!-- 画面5: エンコード確認 -->
+    <section class="screen" id="screen-5" hidden>
+      <h2 class="screen-title">エンコードします</h2>
+      <div class="confirm-columns">
+        <div id="confirm-left" class="confirm-left"></div>
+        <div class="confirm-divider"></div>
+        <div id="confirm-right" class="confirm-right"></div>
+      </div>
+      <div class="actions workbench-only"><button id="start-workbench" class="primary">エンコード開始</button></div>
+      <div class="preset-block">
+        <h3>マイプリセット</h3>
+        <div class="preset-row">
+          <select id="my-presets"><option value="">（保存済みプリセット）</option></select>
+          <button id="load-preset">読み込み</button>
+          <button id="delete-preset">削除</button>
+        </div>
+        <div class="preset-row">
+          <input id="preset-name" type="text" placeholder="プリセット名（例: ニコ+YouTube・アニメ）" />
+          <button id="save-preset">現在の設定を保存</button>
+        </div>
+      </div>
+      <details id="log-details">
+        <summary>ログ</summary>
+        <pre id="log"></pre>
+      </details>
+    </section>
 
-    <div id="detailed-fields" hidden>
-      <label>CRF（空欄でプリセット既定）
-        <input id="crf" type="number" min="0" max="51" placeholder="18" />
-      </label>
-      <label>映像ビットレート上限 kbps（空欄で自動）
-        <input id="max-bitrate" type="number" min="100" placeholder="自動" />
-      </label>
-      <label>音声ビットレート kbps
-        <input id="audio-kbps" type="number" min="64" max="576" placeholder="192" />
-      </label>
-      <label>音ズレ補正 ms（正で音声を遅らせる）
-        <input id="offset-ms" type="number" value="0" />
-      </label>
-      <label>切り抜き開始（hh:mm:ss、空欄で最初から）
-        <input id="trim-start" type="text" placeholder="0:10" />
-      </label>
-      <label>切り抜き終了（hh:mm:ss、空欄で最後まで）
-        <input id="trim-end" type="text" placeholder="0:40" />
-      </label>
-      <label class="check"><input id="two-pass" type="checkbox" /> 2パスを強制する</label>
-      <label class="check"><input id="keep-resolution" type="checkbox" /> 推奨解像度を超えても元の解像度のまま</label>
-      <label>完了後のPCアクション
-        <select id="after-action">
-          <option value="">なし</option>
-          <option value="sleep">60秒後にスリープ</option>
-          <option value="shutdown">60秒後にシャットダウン</option>
-        </select>
-      </label>
-      <label>カスタム ffmpeg オプション（スペース区切り）
-        <input id="custom-args" type="text" placeholder="例: -tune animation" />
-      </label>
-    </div>
+    <!-- 画面6: エンコード中 -->
+    <section class="screen" id="screen-6" hidden>
+      <h2 class="screen-title">エンコード中</h2>
+      <div class="encoding-row">
+        <img class="mascot" src="assets/icon-mascot.png" alt="" />
+        <div class="progress-wrap">
+          <p id="progress-text" class="progress-text">開始中…</p>
+          <div class="bar"><div id="bar-fill"></div></div>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="cancel">キャンセル</button>
+      </div>
+    </section>
 
-    <h2>口調テーマ</h2>
-    <div class="segmented" id="theme">
-      <button data-theme="yandere" class="active">ヤンデレ</button>
-      <button data-theme="tsundere">ツンデレ</button>
-      <button data-theme="normal">ノーマル</button>
-    </div>
-
-    <h2>マイプリセット</h2>
-    <div class="preset-row">
-      <select id="my-presets"><option value="">（保存済みプリセット）</option></select>
-      <button id="load-preset">読み込み</button>
-      <button id="delete-preset">削除</button>
-    </div>
-    <div class="preset-row">
-      <input id="preset-name" type="text" placeholder="プリセット名（例: ニコ+YouTube・アニメ）" />
-      <button id="save-preset">現在の設定を保存</button>
-    </div>
-  </section>
-
-  <section data-step="3">
-    <div class="actions">
-      <button id="start" class="primary">エンコード開始</button>
-      <button id="cancel" hidden>キャンセル</button>
-    </div>
-    <div id="progress-area" hidden>
-      <div class="bar"><div id="bar-fill"></div></div>
-      <p id="progress-text">0%</p>
-    </div>
-    <p id="error" class="error" hidden></p>
-    <details id="log-details">
-      <summary>ログ</summary>
-      <pre id="log"></pre>
-    </details>
-  </section>
-
-  <section data-step="4">
-    <div id="done-area" hidden>
+    <!-- 画面7: 完了 -->
+    <section class="screen" id="screen-7" hidden>
+      <h2 class="screen-title">エンコード中</h2>
+      <div class="encoding-row">
+        <img class="mascot" src="assets/icon-mascot.png" alt="" />
+        <div class="progress-wrap">
+          <p class="progress-text">完了：100%</p>
+          <div class="bar"><div class="bar-fill-done"></div></div>
+        </div>
+      </div>
       <p id="done-text"></p>
       <ul id="results"></ul>
-      <div class="actions">
-        <button id="open-folder">出力フォルダを開く</button>
-        <button id="play">再生して確認</button>
-        <button id="again">設定を変えて再エンコード</button>
+      <div class="done-actions">
+        <span class="next-drop-hint">素材をなげて次のエンコ</span>
+        <div class="actions">
+          <button id="play">再生して確認</button>
+          <button id="again">設定を変えて再エンコード</button>
+          <button id="open-folder" class="primary">出力先を開く</button>
+        </div>
       </div>
-    </div>
-  </section>
+    </section>
 
-  <div class="wizard-nav" id="wizard-nav">
-    <button id="wizard-back">戻る</button>
-    <button id="wizard-next" class="primary">次へ</button>
-  </div>
+    <!-- 画面8: 設定 -->
+    <section class="screen" id="screen-settings" hidden>
+      <h2 class="screen-title center">設定</h2>
+      <div class="settings-columns">
+        <div>
+          <h3>書き出し先</h3>
+          <div class="preset-row">
+            <input id="output-dir" type="text" placeholder="未指定なら素材と同じフォルダ" />
+            <button id="open-output-dir" title="フォルダを開く">
+              <img class="folder-icon" src="assets/icon-folder.png" alt="開く" />
+            </button>
+          </div>
+          <h3>質問レベル</h3>
+          <div class="option-list" id="level">
+            <div class="option-row">
+              <button data-level="omakase" class="option-button active">おまかせ</button>
+              <p>ぜんぶまかせて</p>
+            </div>
+            <div class="option-row">
+              <button data-level="kodawari" class="option-button">こだわり</button>
+              <p>ふつうの量</p>
+            </div>
+            <div class="option-row">
+              <button data-level="detailed" class="option-button">詳細</button>
+              <p>めっちゃ専門<br /><small>自分でffmpegたたけよ…</small></p>
+            </div>
+          </div>
+        </div>
+        <div class="settings-divider"></div>
+        <div>
+          <h3>セリフ</h3>
+          <div class="segmented" id="theme">
+            <button data-theme="yandere" class="active">ヤンデレ</button>
+            <button data-theme="tsundere">ツンデレ</button>
+            <button data-theme="normal">ノーマル</button>
+          </div>
+          <h3>完了後のアクション</h3>
+          <label class="check"><input id="sound" type="checkbox" checked /> 音を鳴らす</label>
+          <div class="after-row">
+            <label class="check"><input id="after-enabled" type="checkbox" /> 60秒後に</label>
+            <select id="after-action">
+              <option value="sleep">スリープ</option>
+              <option value="shutdown">シャットダウン</option>
+            </select>
+          </div>
+          <p class="credit">
+            <a href="https://tdenc.com/tdenc/" target="_blank" rel="noreferrer">つんでれんこ（窓屋）</a>へのリスペクトを込めて
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 質問項目の置き場（ワークベンチではそのまま表示） -->
+    <section id="fields-source" hidden>
+      <div id="kodawari-fields">
+        <label>プリセット
+          <select id="preset">
+            <option value="omakase">おまかせ</option>
+            <option value="quality">画質優先</option>
+            <option value="size">容量優先</option>
+            <option value="audio">音質優先</option>
+          </select>
+        </label>
+        <label>ニコニコ投稿区分
+          <select id="post-target">
+            <option value="auto">自動判定（縦長・180秒以内ならショート）</option>
+            <option value="normal">通常投稿</option>
+            <option value="short">ショート用に9:16へパディング</option>
+          </select>
+        </label>
+        <label>出力解像度（短辺の上限）
+          <select id="max-height">
+            <option value="">自動（ターゲット別）</option>
+            <option value="1080">1080p</option>
+            <option value="720">720p</option>
+            <option value="480">480p</option>
+          </select>
+        </label>
+        <label class="check"><input id="keep-60" type="checkbox" checked /> 60fpsを維持する（外すと30fps化）</label>
+        <label class="check"><input id="loudnorm" type="checkbox" /> ラウドネス調整（-14 LUFS前後）</label>
+        <label>無劣化MUX
+          <select id="mux-mode">
+            <option value="auto_mux">自動（適合すれば映像コピー）</option>
+            <option value="force_copy_video">映像コピーを強制</option>
+            <option value="force_reencode">常に再エンコード</option>
+          </select>
+        </label>
+        <label>静止画の整形
+          <select id="still-fit">
+            <option value="pad">黒帯レターボックス</option>
+            <option value="crop">クロップ</option>
+          </select>
+        </label>
+        <label>ハードウェアエンコード
+          <select id="hardware">
+            <option value="none">使わない（libx264）</option>
+            <option value="nvenc">NVENC (NVIDIA)</option>
+            <option value="qsv">QSV (Intel)</option>
+            <option value="amf">AMF (AMD)</option>
+          </select>
+        </label>
+      </div>
+      <div id="detailed-fields">
+        <label>CRF（空欄でプリセット既定）
+          <input id="crf" type="number" min="0" max="51" placeholder="18" />
+        </label>
+        <label>映像ビットレート上限 kbps（空欄で自動）
+          <input id="max-bitrate" type="number" min="100" placeholder="自動" />
+        </label>
+        <label>音声ビットレート kbps
+          <input id="audio-kbps" type="number" min="64" max="576" placeholder="192" />
+        </label>
+        <label>音ズレ補正 ms（正で音声を遅らせる）
+          <input id="offset-ms" type="number" value="0" />
+        </label>
+        <label>切り抜き開始（hh:mm:ss、空欄で最初から）
+          <input id="trim-start" type="text" placeholder="0:10" />
+        </label>
+        <label>切り抜き終了（hh:mm:ss、空欄で最後まで）
+          <input id="trim-end" type="text" placeholder="0:40" />
+        </label>
+        <label class="check"><input id="two-pass" type="checkbox" /> 2パスを強制する</label>
+        <label class="check"><input id="keep-resolution" type="checkbox" /> 推奨解像度を超えても元の解像度のまま</label>
+        <label>カスタム ffmpeg オプション（スペース区切り）
+          <input id="custom-args" type="text" placeholder="例: -tune animation" />
+        </label>
+      </div>
+    </section>
+  </main>
+
+  <nav class="wizard-nav" id="wizard-nav">
+    <button id="wizard-back">もどる</button>
+    <button id="wizard-next" class="primary">すすむ</button>
+  </nav>
 
   <footer>
-    <p>思想の元ネタ: <a href="https://tdenc.com/tdenc/" target="_blank" rel="noreferrer">つんでれんこ（窓屋）</a> へのリスペクトを込めて。
-    エンコードには <a href="https://ffmpeg.org/legal.html" target="_blank" rel="noreferrer">FFmpeg</a> を使用します（ライセンスは配布するビルドに従います）。</p>
+    <p>エンコードには <a href="https://ffmpeg.org/legal.html" target="_blank" rel="noreferrer">FFmpeg</a> を使用します（ライセンスは配布するビルドに従います）。</p>
   </footer>
 
   <script src="main.js"></script>
