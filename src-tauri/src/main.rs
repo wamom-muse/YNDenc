@@ -28,6 +28,9 @@ struct EncodeRequest {
     input: String,
     external_audio: Option<String>,
     output: Option<String>,
+    /// 書き出し先フォルダ（設定画面）。指定時はこの中へ出力する。
+    #[serde(default)]
+    output_dir: Option<String>,
     settings: EncodeSettings,
     #[serde(default)]
     targets: Vec<Platform>,
@@ -221,7 +224,7 @@ fn run_target(
     target_count: usize,
 ) -> Result<PathBuf, String> {
     let settings = settings_for_platform(&request.settings, platform, probe);
-    let output = if target_count == 1 {
+    let mut output = if target_count == 1 {
         request
             .output
             .as_ref()
@@ -231,6 +234,11 @@ fn run_target(
     } else {
         platform_output_path(input, platform)
     };
+    if let Some(dir) = request.output_dir.as_ref().filter(|s| !s.trim().is_empty()) {
+        if let Some(name) = output.file_name() {
+            output = PathBuf::from(dir).join(name);
+        }
+    }
     if &output == input {
         return Err("出力先が入力と同じです".into());
     }
