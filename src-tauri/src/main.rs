@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 use yndenc_core::{
-    build_ffmpeg_args, check_binaries, cleanup_partial_output, default_output_path, probe_file,
-    spawn_encode, BinaryStatus, EncodeSettings, ProbeInfo, ProgressParser,
+    assess_post, build_ffmpeg_args, check_binaries, cleanup_partial_output, default_output_path,
+    probe_file, spawn_encode, BinaryStatus, EncodeSettings, PostAssessment, ProbeInfo,
+    ProgressParser,
 };
 
 #[derive(Default)]
@@ -36,6 +37,17 @@ fn binaries() -> BinaryStatus {
 #[tauri::command]
 fn probe(path: String) -> Result<ProbeInfo, String> {
     probe_file(&PathBuf::from(path))
+}
+
+/// Predict short vs normal posting + server tiers for the current settings.
+#[tauri::command]
+fn assess(request: EncodeRequest) -> Result<PostAssessment, String> {
+    let probe = probe_file(&PathBuf::from(&request.input))?;
+    Ok(assess_post(
+        &probe,
+        &request.settings,
+        request.external_audio.is_some(),
+    ))
 }
 
 #[tauri::command]
@@ -236,6 +248,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             binaries,
             probe,
+            assess,
             default_output,
             open_path,
             start_encode,
