@@ -27,3 +27,6 @@ input[type="text"], input[type="number"], select { display: block; width: 100%; 
 details { margin-top: 18px; }
 #log { font-size: 11px; max-height: 180px; overflow: auto; background: #8881; padding: 10px; border-radius: 8px; white-space: pre-wrap; }
 footer { font-size: 12px; opacity: .7; margin-top: 24px; }
+.assessment { margin-top: 10px; font-size: 13px; text-align: left; white-space: pre-wrap; border-top: 1px solid #8884; padding-top: 10px; }
+.assessment .kind { font-weight: 700; }
+.assessment .warn { color: #e5484d; }
