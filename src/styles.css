@@ -177,3 +177,11 @@ body.workbench .screen-title { font-size: 28px; }
 
 .workbench-only { display: none; }
 body.workbench .workbench-only { display: flex; }
+.wizard-nav[hidden], .screen[hidden] { display: none !important; }
+body.workbench .screen[hidden] { display: block !important; }
+body.workbench #screen-settings[hidden], body.workbench #screen-questions[hidden] { display: none !important; }
+
+.text-button { background: none; border: none; color: inherit; font-size: 15px; cursor: pointer; padding: 4px 0; }
+[hidden] { display: none !important; }
+body.workbench .screen[hidden] { display: block !important; }
+body.workbench #screen-settings[hidden], body.workbench #screen-questions[hidden] { display: none !important; }
