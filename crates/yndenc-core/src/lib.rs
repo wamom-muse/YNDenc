@@ -28,6 +28,12 @@ pub struct ProbeInfo {
     pub color_space: Option<String>,
     pub color_transfer: Option<String>,
     pub color_primaries: Option<String>,
+    /// Sample aspect ratio (1.0 when square/unknown). Output is always 1:1.
+    #[serde(default = "default_sar")]
+    pub sample_aspect_ratio: f64,
+    /// ffprobe field_order ("progressive", "tt", "bb", ...).
+    #[serde(default)]
+    pub field_order: Option<String>,
     pub has_audio: bool,
     pub audio_codec: Option<String>,
     pub audio_sample_rate: Option<u32>,
@@ -35,12 +41,19 @@ pub struct ProbeInfo {
 }
 
 impl ProbeInfo {
+    pub fn is_interlaced(&self) -> bool {
+        matches!(self.field_order.as_deref(), Some("tt" | "bb" | "tb" | "bt"))
+    }
     pub fn is_hdr(&self) -> bool {
         matches!(
             self.color_transfer.as_deref(),
             Some("smpte2084") | Some("arib-std-b67")
         )
     }
+}
+
+fn default_sar() -> f64 {
+    1.0
 }
 
 fn parse_rate(s: &str) -> Option<f64> {
@@ -106,6 +119,11 @@ pub fn parse_probe_json(json: &str) -> Result<ProbeInfo, String> {
         color_space: opt_str(video, "color_space"),
         color_transfer: opt_str(video, "color_transfer"),
         color_primaries: opt_str(video, "color_primaries"),
+        sample_aspect_ratio: video["sample_aspect_ratio"]
+            .as_str()
+            .and_then(parse_rate)
+            .unwrap_or(1.0),
+        field_order: opt_str(video, "field_order"),
         has_audio: audio.is_some(),
         audio_codec: audio.and_then(|a| opt_str(a, "codec_name")),
         audio_sample_rate: audio
@@ -147,7 +165,8 @@ impl Preset {
     fn default_audio_kbps(self) -> u32 {
         match self {
             Self::Audio => 320,
-            Self::Size => 128,
+            // Official recommendation is 192kbps; size preset only raises CRF.
+            Self::Size => 192,
             _ => 192,
         }
     }
@@ -175,12 +194,38 @@ impl HardwareEncoder {
     }
 }
 
+/// Where the result is meant to be posted. `Short` pads to a 9:16 canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PostTarget {
+    #[default]
+    Auto,
+    Normal,
+    Short,
+}
+
+impl PostTarget {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "normal" => Some(Self::Normal),
+            "short" => Some(Self::Short),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EncodeSettings {
     pub preset: Preset,
-    /// Cap the output height (never upscales). `None` keeps the source size.
+    /// Cap the short side (720 = 720p tier, either orientation; never upscales).
+    /// `None` fits the official recommended box: 1920x1080 / 1080x1920.
     pub max_height: Option<u32>,
+    /// Keep the source resolution even above the recommended box
+    /// (upload limit is 4096x2160 / 2160x4096).
+    pub keep_original_resolution: bool,
+    pub post_target: PostTarget,
     /// Explicit output fps. `None` derives it from the input.
     pub target_fps: Option<f64>,
     /// Keep up to 60fps; when false, anything above 30fps becomes 30fps.
@@ -205,6 +250,8 @@ impl Default for EncodeSettings {
         Self {
             preset: Preset::Omakase,
             max_height: None,
+            keep_original_resolution: false,
+            post_target: PostTarget::Auto,
             target_fps: None,
             keep_60fps: true,
             crf: None,
@@ -237,6 +284,12 @@ pub fn apply_user_setting_toml(settings: &mut EncodeSettings, text: &str) {
                 }
             }
             "max_height" => settings.max_height = value.parse().ok(),
+            "keep_original_resolution" => settings.keep_original_resolution = value == "true",
+            "post_target" => {
+                if let Some(t) = PostTarget::parse(value) {
+                    settings.post_target = t;
+                }
+            }
             "target_fps" => settings.target_fps = value.parse().ok(),
             "keep_60fps" => settings.keep_60fps = value == "true",
             "crf" => settings.crf = value.parse().ok(),
@@ -276,18 +329,21 @@ fn even(n: f64) -> u32 {
     (n - n % 2).max(2) as u32
 }
 
-/// Snap broadcast rates to the CFR values NicoNico expects, clamp to 60.
+/// Official detailed FAQ: keep the source frame rate as CFR, at most 60fps;
+/// above 60fps divide by an integer (100fps -> 50fps, 120fps -> 60fps).
+/// So 29.97/59.94 stay as they are instead of snapping to 30/60.
 fn resolve_fps(input_fps: f64, settings: &EncodeSettings) -> f64 {
     if let Some(f) = settings.target_fps {
         return f.clamp(1.0, 60.0);
     }
-    let cap = if settings.keep_60fps { 60.0 } else { 30.0 };
-    let fps = if input_fps > 0.0 { input_fps } else { 30.0 };
-    let fps = fps.min(cap);
-    for snap in [24.0, 30.0, 60.0] {
-        if (fps - snap).abs() < 0.1 {
-            return snap;
-        }
+    let mut fps = if input_fps > 0.0 { input_fps } else { 30.0 };
+    if !settings.keep_60fps && fps > 30.0 {
+        return 30.0;
+    }
+    if fps > 60.0 {
+        // Smallest integer divisor that lands at or under 60
+        // (100 -> 50, 120 -> 60, 144 -> 48).
+        fps /= (fps / 60.0).ceil();
     }
     (fps * 1000.0).round() / 1000.0
 }
@@ -314,15 +370,34 @@ pub fn resolve(
     settings: &EncodeSettings,
     has_external_audio: bool,
 ) -> ResolvedPlan {
-    let (mut width, mut height) = (probe.width.max(2), probe.height.max(2));
-    if let Some(max_h) = settings.max_height {
-        if height > max_h && max_h >= 2 {
-            width = even(width as f64 * max_h as f64 / height as f64);
-            height = even(max_h as f64);
-        }
-    }
-    width = even(width as f64);
-    height = even(height as f64);
+    // Display size: fold a non-square SAR into the width (output SAR is 1:1).
+    let src_w = probe.width.max(2) as f64 * probe.sample_aspect_ratio.max(0.01);
+    let src_h = probe.height.max(2) as f64;
+    let short_canvas = settings.post_target == PostTarget::Short;
+    let (width, height) = if short_canvas {
+        // 9:16 canvas, up to 1080x1920, but never upscale the source.
+        let fit = src_w.max(src_h * 9.0 / 16.0);
+        let cw = settings
+            .max_height
+            .unwrap_or_else(|| (fit as u32).clamp(2, 1080))
+            .clamp(2, 1080);
+        (even(cw as f64), even(cw as f64 * 16.0 / 9.0))
+    } else {
+        let scale = if let Some(short_side) = settings.max_height {
+            (short_side as f64 / src_w.min(src_h)).min(1.0)
+        } else if settings.keep_original_resolution {
+            1.0
+        } else {
+            // Official recommended box (upload limit is larger: 4096x2160).
+            let (bw, bh) = if src_w >= src_h {
+                (1920.0, 1080.0)
+            } else {
+                (1080.0, 1920.0)
+            };
+            (bw / src_w).min(bh / src_h).min(1.0)
+        };
+        (even(src_w * scale), even(src_h * scale))
+    };
 
     let fps = resolve_fps(probe.fps, settings);
     let gop = ((fps * 5.0).round() as u32).max(1); // 5s, safely under the 10s limit
@@ -351,10 +426,23 @@ pub fn resolve(
         }
     };
 
-    let mut filters = vec![format!("fps={fps}")];
-    if width != probe.width || height != probe.height {
+    let mut filters = Vec::new();
+    if probe.is_interlaced() {
+        filters.push("yadif".to_owned()); // official: deliver progressive
+    }
+    filters.push(format!("fps={fps}"));
+    if short_canvas {
+        filters.push(format!(
+            "scale={width}:{height}:flags=lanczos:force_original_aspect_ratio=decrease"
+        ));
+        filters.push(format!("pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"));
+    } else if width != probe.width
+        || height != probe.height
+        || (probe.sample_aspect_ratio - 1.0).abs() > f64::EPSILON
+    {
         filters.push(format!("scale={width}:{height}:flags=lanczos"));
     }
+    filters.push("setsar=1".to_owned());
     if probe.is_hdr() && settings.hdr_tonemap {
         filters.push(
             "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
@@ -375,6 +463,154 @@ pub fn resolve(
         audio_bitrate_kbps,
         sample_rate,
         video_filter: filters.join(","),
+    }
+}
+
+// ----------------------------------------------------------- assessment ---
+
+/// Official limits (qa.nicovideo.jp/faq/show/5685 and /21908).
+pub const SHORT_MAX_DURATION_SECS: f64 = 180.0;
+pub const MAX_DURATION_SECS: f64 = 6.0 * 3600.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PostKind {
+    Short,
+    Normal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PostAssessment {
+    /// How the finished file will be postable.
+    pub kind: PostKind,
+    /// True when it also satisfies the short restrictions.
+    pub short_eligible: bool,
+    /// Human-readable reasons / hints (Japanese, shown as-is in the UI).
+    pub reasons: Vec<String>,
+    pub warnings: Vec<String>,
+    /// Server-generated video tiers, e.g. ["1080p", "720p", ...].
+    pub video_tiers: Vec<String>,
+    /// Highest server-generated audio tier in kbps.
+    pub audio_tier_kbps: u32,
+    pub output_width: u32,
+    pub output_height: u32,
+    pub output_fps: f64,
+}
+
+/// Predict short vs normal posting and the server encode tiers for the
+/// planned output, per the official FAQ.
+pub fn assess_post(
+    probe: &ProbeInfo,
+    settings: &EncodeSettings,
+    has_external_audio: bool,
+) -> PostAssessment {
+    let plan = resolve(probe, settings, has_external_audio);
+    let (w, h) = (plan.width, plan.height);
+    let portrait_or_square = h >= w;
+    let within_180 = probe.duration_secs <= SHORT_MAX_DURATION_SECS;
+    let short_eligible = portrait_or_square && within_180 && w <= 2160 && h <= 4096;
+
+    let mut reasons = Vec::new();
+    let mut warnings = Vec::new();
+    let kind = match settings.post_target {
+        PostTarget::Short => {
+            reasons.push("9:16にパディングしてショート投稿用にします".into());
+            if !within_180 {
+                warnings.push(format!(
+                    "{:.0}秒あるため、180秒以下のショート制限を超えます（通常投稿になります）",
+                    probe.duration_secs
+                ));
+                PostKind::Normal
+            } else {
+                PostKind::Short
+            }
+        }
+        PostTarget::Normal => {
+            reasons.push("通常投稿として出力します".into());
+            if short_eligible {
+                reasons.push("ショート投稿もできる条件です".into());
+            }
+            PostKind::Normal
+        }
+        PostTarget::Auto => {
+            if short_eligible {
+                reasons.push("縦長（または正方形）で180秒以内なので、ショート投稿できます".into());
+                PostKind::Short
+            } else {
+                if !portrait_or_square {
+                    reasons.push("横長なので通常投稿になります".into());
+                }
+                if !within_180 {
+                    reasons.push(format!(
+                        "{:.0}秒あるため、180秒以下のショート制限を超えています",
+                        probe.duration_secs
+                    ));
+                }
+                PostKind::Normal
+            }
+        }
+    };
+    if probe.duration_secs > MAX_DURATION_SECS {
+        warnings.push("6時間を超えているため、そのままでは投稿できません".into());
+    }
+    if plan.audio_bitrate_kbps < 192 {
+        warnings.push(format!(
+            "音声{}kbpsは推奨192kbps未満です（サーバー音質も下がります）",
+            plan.audio_bitrate_kbps
+        ));
+    }
+    if probe.fps > 60.0 && settings.target_fps.is_none() && settings.keep_60fps {
+        reasons.push(format!(
+            "{:.0}fpsは公式推奨に従い整数で割って{:.3}fpsにします",
+            probe.fps, plan.fps
+        ));
+    }
+
+    // Server video tiers: thresholds differ by orientation.
+    let tiers: [(&str, u32, u32); 3] = if portrait_or_square {
+        [
+            ("1080p", 1080, 1920),
+            ("720p", 720, 1280),
+            ("480p", 480, 854),
+        ]
+    } else {
+        [
+            ("1080p", 1920, 1080),
+            ("720p", 1280, 720),
+            ("480p", 854, 480),
+        ]
+    };
+    let mut video_tiers: Vec<String> = tiers
+        .into_iter()
+        .filter(|(_, tw, th)| w >= *tw || h >= *th)
+        .map(|(name, _, _)| name.to_owned())
+        .collect();
+    video_tiers.push("360p".into());
+    video_tiers.push("144p".into());
+
+    // Server audio tier from the planned AAC output. (576kbps needs a
+    // 88.2/96kHz submission, which the detailed FAQ tells us not to make:
+    // sample rate max 48kHz. So 320kbps is the practical ceiling here.)
+    let audio_tier_kbps = if plan.audio_bitrate_kbps >= 256 {
+        320
+    } else if plan.audio_bitrate_kbps >= 192 {
+        192
+    } else if plan.audio_bitrate_kbps >= 128 {
+        128
+    } else {
+        64
+    };
+
+    PostAssessment {
+        kind,
+        short_eligible,
+        reasons,
+        warnings,
+        video_tiers,
+        audio_tier_kbps,
+        output_width: w,
+        output_height: h,
+        output_fps: plan.fps,
     }
 }
 
@@ -437,6 +673,7 @@ pub fn build_ffmpeg_args(
                 },
             ]);
             a.extend(["-crf".into(), plan.crf.to_string()]);
+            a.extend(["-coder".into(), "1".into()]); // CABAC (official)
             a.extend(["-flags".into(), "+cgop".into()]); // closed GOP
         }
         HardwareEncoder::Nvenc => {
@@ -479,19 +716,22 @@ pub fn build_ffmpeg_args(
     a.extend(["-color_range".into(), "tv".into()]);
 
     if want_audio {
+        // Official: video and audio must be the same length. Pad short
+        // audio with silence and trim everything to the video duration.
+        let mut audio_filters: Vec<String> = Vec::new();
         if external_audio.is_none() && settings.audio_offset_ms > 0 {
-            a.extend([
-                "-af".into(),
-                format!("adelay={0}|{0}", settings.audio_offset_ms),
-            ]);
+            audio_filters.push(format!("adelay={0}|{0}", settings.audio_offset_ms));
         } else if external_audio.is_none() && settings.audio_offset_ms < 0 {
-            a.extend([
-                "-af".into(),
-                format!(
-                    "atrim=start={:.3},asetpts=PTS-STARTPTS",
-                    -settings.audio_offset_ms as f64 / 1000.0
-                ),
-            ]);
+            audio_filters.push(format!(
+                "atrim=start={:.3},asetpts=PTS-STARTPTS",
+                -settings.audio_offset_ms as f64 / 1000.0
+            ));
+        }
+        if probe.duration_secs > 0.0 {
+            audio_filters.push("apad".to_owned());
+        }
+        if !audio_filters.is_empty() {
+            a.extend(["-af".into(), audio_filters.join(",")]);
         }
         a.extend(["-c:a".into(), "aac".into()]);
         a.extend(["-profile:a".into(), "aac_low".into()]);
@@ -510,6 +750,9 @@ pub fn build_ffmpeg_args(
         ]);
     }
 
+    if probe.duration_secs > 0.0 && pass.map(|(p, _)| p) != Some(1) {
+        a.extend(["-t".into(), format!("{:.3}", probe.duration_secs)]);
+    }
     a.extend(settings.custom_args.iter().cloned());
 
     if pass.map(|(p, _)| p) == Some(1) {
@@ -731,6 +974,8 @@ mod tests {
             color_space: Some("bt709".into()),
             color_transfer: Some("bt709".into()),
             color_primaries: Some("bt709".into()),
+            sample_aspect_ratio: 1.0,
+            field_order: Some("progressive".into()),
             has_audio: true,
             audio_codec: Some("aac".into()),
             audio_sample_rate: Some(48_000),
@@ -755,17 +1000,94 @@ mod tests {
     }
 
     #[test]
-    fn fps_clamped_to_60_and_snapped() {
+    fn fps_keeps_source_rate_and_integer_divides_above_60() {
         let mut p = probe();
-        p.fps = 120.0;
-        assert_eq!(resolve(&p, &EncodeSettings::default(), false).fps, 60.0);
+        // Official detailed FAQ: same rate as the source, divide above 60.
+        for (input, expected) in [
+            (120.0, 60.0),
+            (100.0, 50.0),
+            (144.0, 48.0),
+            (59.94, 59.94),
+            (29.97, 29.97),
+            (24.0, 24.0),
+        ] {
+            p.fps = input;
+            assert_eq!(
+                resolve(&p, &EncodeSettings::default(), false).fps,
+                expected,
+                "input {input}"
+            );
+        }
         p.fps = 59.94;
-        assert_eq!(resolve(&p, &EncodeSettings::default(), false).fps, 60.0);
         let s = EncodeSettings {
             keep_60fps: false,
             ..Default::default()
         };
         assert_eq!(resolve(&p, &s, false).fps, 30.0);
+    }
+
+    #[test]
+    fn resolution_fits_official_recommended_box() {
+        let mut p = probe();
+        p.width = 3840;
+        p.height = 2160;
+        let plan = resolve(&p, &EncodeSettings::default(), false);
+        assert_eq!((plan.width, plan.height), (1920, 1080));
+        p.width = 2160;
+        p.height = 3840;
+        let plan = resolve(&p, &EncodeSettings::default(), false);
+        assert_eq!((plan.width, plan.height), (1080, 1920));
+        // Explicit opt-out keeps 4K (still inside the upload limit).
+        let s = EncodeSettings {
+            keep_original_resolution: true,
+            ..Default::default()
+        };
+        let plan = resolve(&p, &s, false);
+        assert_eq!((plan.width, plan.height), (2160, 3840));
+    }
+
+    #[test]
+    fn short_canvas_pads_to_9_16() {
+        let s = EncodeSettings {
+            post_target: PostTarget::Short,
+            ..Default::default()
+        };
+        let plan = resolve(&probe(), &s, false); // 1920x1080 landscape
+        assert_eq!((plan.width, plan.height), (1080, 1920));
+        assert!(plan.video_filter.contains("pad=1080:1920"));
+        assert!(plan.video_filter.contains("setsar=1"));
+    }
+
+    #[test]
+    fn assessment_classifies_short_vs_normal() {
+        let mut p = probe(); // 1920x1080, 240s
+        let a = assess_post(&p, &EncodeSettings::default(), false);
+        assert_eq!(a.kind, PostKind::Normal);
+        assert!(!a.short_eligible);
+        assert_eq!(a.video_tiers[0], "1080p");
+        assert_eq!(a.audio_tier_kbps, 192);
+
+        p.width = 1080;
+        p.height = 1920;
+        p.duration_secs = 60.0;
+        let a = assess_post(&p, &EncodeSettings::default(), false);
+        assert_eq!(a.kind, PostKind::Short);
+        assert!(a.short_eligible);
+
+        // Portrait but too long: normal, with the reason spelled out.
+        p.duration_secs = 300.0;
+        let a = assess_post(&p, &EncodeSettings::default(), false);
+        assert_eq!(a.kind, PostKind::Normal);
+        assert!(a.reasons.iter().any(|r| r.contains("180秒")));
+
+        // Forcing short on a long video warns instead of pretending.
+        let s = EncodeSettings {
+            post_target: PostTarget::Short,
+            ..Default::default()
+        };
+        let a = assess_post(&p, &s, false);
+        assert_eq!(a.kind, PostKind::Normal);
+        assert!(!a.warnings.is_empty());
     }
 
     #[test]
