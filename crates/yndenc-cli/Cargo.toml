@@ -1,0 +1,13 @@
+[package]
+name = "yndenc-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI front-end for YNDenc (tdenc-style drag & drop / batch encoding)"
+
+[[bin]]
+name = "yandenc-cli"
+path = "src/main.rs"
+
+[dependencies]
+yndenc-core = { path = "../yndenc-core" }

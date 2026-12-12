@@ -1,0 +1,10 @@
+[package]
+name = "yndenc-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core engine for YNDenc: ffprobe parsing, preset resolution and ffmpeg command building"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

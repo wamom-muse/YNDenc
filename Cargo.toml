@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["crates/yndenc-core", "crates/yndenc-cli"]
+# src-tauri is built by the Tauri CLI and needs platform WebView libraries,
+# so it stays out of the default workspace (core/CLI tests run anywhere).
+exclude = ["src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
