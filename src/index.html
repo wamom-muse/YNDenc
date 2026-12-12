@@ -16,6 +16,7 @@
     <p class="drop-title">ここに動画をドラッグ＆ドロップ</p>
     <p class="drop-hint">音声ファイル（WAV / FLAC / AAC など）を一緒に落とすと音声差し替えになります</p>
     <div id="input-info" class="input-info" hidden></div>
+    <div id="assessment" class="assessment" hidden></div>
   </section>
 
   <section class="paths">
@@ -47,7 +48,14 @@
           <option value="audio">音質優先</option>
         </select>
       </label>
-      <label>出力解像度（高さ上限）
+      <label>投稿先
+        <select id="post-target">
+          <option value="auto">自動判定（縦長・180秒以内ならショート）</option>
+          <option value="normal">通常投稿</option>
+          <option value="short">ショート用に9:16へパディング</option>
+        </select>
+      </label>
+      <label>出力解像度（短辺の上限）
         <select id="max-height">
           <option value="">元のまま</option>
           <option value="1080">1080p</option>
@@ -80,6 +88,7 @@
         <input id="offset-ms" type="number" value="0" />
       </label>
       <label class="check"><input id="two-pass" type="checkbox" /> 2パスを強制する</label>
+      <label class="check"><input id="keep-resolution" type="checkbox" /> 推奨解像度（1920x1080 / 1080x1920）を超えても元の解像度のまま</label>
       <label>カスタム ffmpeg オプション（スペース区切り）
         <input id="custom-args" type="text" placeholder="例: -tune animation" />
       </label>
