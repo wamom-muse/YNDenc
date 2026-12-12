@@ -46,6 +46,7 @@ function acceptPaths(paths) {
     else $("input-path").value = path;
   }
   describeInput();
+  refreshAssessment();
 }
 
 getCurrentWebview().onDragDropEvent((event) => {
@@ -57,8 +58,36 @@ getCurrentWebview().onDragDropEvent((event) => {
   } else zone.classList.remove("over");
 });
 
-$("input-path").addEventListener("change", describeInput);
-$("audio-path").addEventListener("change", describeInput);
+async function refreshAssessment() {
+  const input = $("input-path").value.trim();
+  const el = $("assessment");
+  if (!input) { el.hidden = true; return; }
+  try {
+    const a = await invoke("assess", {
+      request: {
+        input,
+        external_audio: $("audio-path").value.trim() || null,
+        output: null,
+        settings: collectSettings(),
+      },
+    });
+    const kind = a.kind === "short" ? "ショート投稿できます" : "通常投稿になります";
+    let html = `<span class="kind">投稿区分: ${kind}</span>`;
+    html += `\n出力: ${a.output_width}x${a.output_height} / ${a.output_fps}fps`;
+    html += `\nサーバー生成: 映像 ${a.video_tiers.join("/")} ・ 音声 ${a.audio_tier_kbps}kbps`;
+    for (const r of a.reasons) html += `\n- ${r}`;
+    for (const w of a.warnings) html += `\n<span class="warn">警告: ${w}</span>`;
+    el.innerHTML = html;
+    el.hidden = false;
+  } catch (_) {
+    el.hidden = true;
+  }
+}
+
+$("input-path").addEventListener("change", () => { describeInput(); refreshAssessment(); });
+$("audio-path").addEventListener("change", () => { describeInput(); refreshAssessment(); });
+document.querySelectorAll("select, input").forEach((el) =>
+  el.addEventListener("change", refreshAssessment));
 
 document.querySelectorAll("#level button").forEach((btn) => {
   btn.addEventListener("click", () => {
@@ -66,6 +95,7 @@ document.querySelectorAll("#level button").forEach((btn) => {
     document.querySelectorAll("#level button").forEach((b) => b.classList.toggle("active", b === btn));
     $("kodawari-fields").hidden = level === "omakase";
     $("detailed-fields").hidden = level !== "detailed";
+    refreshAssessment();
   });
 });
 
@@ -76,13 +106,15 @@ function numOrNull(id) {
 
 function collectSettings() {
   const settings = {
-    preset: "omakase", max_height: null, target_fps: null, keep_60fps: true,
+    preset: "omakase", max_height: null, keep_original_resolution: false,
+    post_target: "auto", target_fps: null, keep_60fps: true,
     crf: null, max_video_bitrate_kbps: null, audio_bitrate_kbps: null,
     unify_sample_rate_48k: false, two_pass: false, audio_offset_ms: 0,
     hardware: "none", hdr_tonemap: true, custom_args: [],
   };
   if (level !== "omakase") {
     settings.preset = $("preset").value;
+    settings.post_target = $("post-target").value;
     settings.max_height = numOrNull("max-height");
     settings.keep_60fps = $("keep-60").checked;
     settings.hardware = $("hardware").value;
@@ -93,6 +125,7 @@ function collectSettings() {
     settings.audio_bitrate_kbps = numOrNull("audio-kbps");
     settings.audio_offset_ms = Number($("offset-ms").value || 0);
     settings.two_pass = $("two-pass").checked;
+    settings.keep_original_resolution = $("keep-resolution").checked;
     settings.custom_args = $("custom-args").value.trim().split(/\s+/).filter(Boolean);
   }
   return settings;
