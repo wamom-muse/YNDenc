@@ -1,3 +1,7 @@
+window.addEventListener("error", (e) => {
+  const el = document.getElementById("error");
+  if (el) { el.textContent = "JSエラー: " + e.message; el.hidden = false; }
+});
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const { getCurrentWebview } = window.__TAURI__.webview;
@@ -273,6 +277,17 @@ $("open-output-dir").addEventListener("click", () => {
   const dir = $("output-dir").value.trim();
   if (dir) invoke("open_path", { path: dir });
   else showError("書き出し先が未指定です（素材と同じフォルダに出力します）");
+});
+
+$("manual-toggle").addEventListener("click", () => {
+  const fields = $("manual-fields");
+  fields.hidden = !fields.hidden;
+  $("manual-toggle").textContent = (fields.hidden ? "▶" : "▼") + " パスを直接入力";
+});
+$("log-toggle").addEventListener("click", () => {
+  const logEl = $("log");
+  logEl.hidden = !logEl.hidden;
+  $("log-toggle").textContent = (logEl.hidden ? "▶" : "▼") + " ログ";
 });
 
 // ------------------------------------------------------------ input info ---
