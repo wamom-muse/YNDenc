@@ -1,0 +1,1 @@
+{"description":"YNDenc - tdenc-inspired modern encoder for NicoNico (Tauri + ffmpeg)","devDependencies":{"@tauri-apps/cli":"^2"},"name":"yndenc","private":true,"scripts":{"build":"tauri build","dev":"tauri dev","tauri":"tauri"},"version":"0.1.0"}
