@@ -6,9 +6,9 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use yndenc_core::{
-    apply_user_setting_toml, build_ffmpeg_args, check_binaries, cleanup_partial_output,
-    default_output_path, is_audio_path, probe_file, resolve, spawn_encode, EncodeSettings,
-    HardwareEncoder, Preset, ProgressParser,
+    apply_user_setting_toml, assess_post, build_ffmpeg_args, check_binaries,
+    cleanup_partial_output, default_output_path, is_audio_path, probe_file, resolve, spawn_encode,
+    EncodeSettings, HardwareEncoder, PostKind, PostTarget, Preset, ProgressParser,
 };
 
 const USAGE: &str = "\
@@ -21,7 +21,10 @@ YNDenc CLI - ニコニコ動画向けエンコーダー（つんでれんこ思�
 オプション:
   -o, --output <path>     出力先（既定: <名前>_yndenc.mp4）
       --preset <name>     omakase | quality | size | audio
-      --height <px>       出力の高さ上限（例: 720）
+      --height <px>       解像度上限・短辺（例: 720。既定は推奨1920x1080/1080x1920に収める）
+      --keep-resolution   推奨解像度を超えても元の解像度のまま
+      --short             ショート投稿用に9:16へパディング（180秒以下）
+      --normal            通常投稿として出力
       --fps <fps>         出力fps（上限60）
       --30fps             60fps素材を30fpsに落とす
       --crf <0-51>        CRF値
@@ -95,6 +98,9 @@ fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
                 )
             }
             "--30fps" => settings.keep_60fps = false,
+            "--keep-resolution" => settings.keep_original_resolution = true,
+            "--short" => settings.post_target = PostTarget::Short,
+            "--normal" => settings.post_target = PostTarget::Normal,
             "--crf" => {
                 settings.crf = Some(
                     next(&mut i, arg)?
@@ -211,6 +217,22 @@ fn run(cli: Cli) -> Result<(), String> {
 
     let probe = probe_file(&cli.input)?;
     let plan = resolve(&probe, &cli.settings, cli.external_audio.is_some());
+    let assessment = assess_post(&probe, &cli.settings, cli.external_audio.is_some());
+    eprintln!(
+        "投稿区分: {} / サーバー生成: 映像{} 音声{}kbps",
+        match assessment.kind {
+            PostKind::Short => "ショート投稿できます",
+            PostKind::Normal => "通常投稿になります",
+        },
+        assessment.video_tiers.join("/"),
+        assessment.audio_tier_kbps,
+    );
+    for reason in &assessment.reasons {
+        eprintln!("  - {reason}");
+    }
+    for warning in &assessment.warnings {
+        eprintln!("  警告: {warning}");
+    }
     eprintln!(
         "入力: {}x{} {:.3}fps{} {:.1}秒 / 出力: {}x{} {}fps CRF{} 音声{}kbps{} -> {}",
         probe.width,
