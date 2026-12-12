@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>YNDenc</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header>
+    <h1>YNDenc <span class="sub">やんでれんこ（仮）</span></h1>
+    <p id="binary-status" class="status">ffmpeg を確認中…</p>
+  </header>
+
+  <section id="drop-zone">
+    <p class="drop-title">ここに動画をドラッグ＆ドロップ</p>
+    <p class="drop-hint">音声ファイル（WAV / FLAC / AAC など）を一緒に落とすと音声差し替えになります</p>
+    <div id="input-info" class="input-info" hidden></div>
+  </section>
+
+  <section class="paths">
+    <label>動画ファイル
+      <input id="input-path" type="text" placeholder="パスを直接入力もできます" />
+    </label>
+    <label>差し替え音声（任意）
+      <input id="audio-path" type="text" placeholder="なし" />
+    </label>
+    <label>出力先（任意）
+      <input id="output-path" type="text" placeholder="未指定なら &lt;名前&gt;_yndenc.mp4" />
+    </label>
+  </section>
+
+  <section>
+    <h2>質問レベル</h2>
+    <div class="segmented" id="level">
+      <button data-level="omakase" class="active">おまかせ（すこし）</button>
+      <button data-level="kodawari">こだわり（ふつう）</button>
+      <button data-level="detailed">詳細（おおい）</button>
+    </div>
+
+    <div id="kodawari-fields" hidden>
+      <label>プリセット
+        <select id="preset">
+          <option value="omakase">おまかせ</option>
+          <option value="quality">画質優先</option>
+          <option value="size">容量優先</option>
+          <option value="audio">音質優先</option>
+        </select>
+      </label>
+      <label>出力解像度（高さ上限）
+        <select id="max-height">
+          <option value="">元のまま</option>
+          <option value="1080">1080p</option>
+          <option value="720">720p</option>
+          <option value="480">480p</option>
+        </select>
+      </label>
+      <label class="check"><input id="keep-60" type="checkbox" checked /> 60fpsを維持する（外すと30fps化）</label>
+      <label>ハードウェアエンコード
+        <select id="hardware">
+          <option value="none">使わない（libx264）</option>
+          <option value="nvenc">NVENC (NVIDIA)</option>
+          <option value="qsv">QSV (Intel)</option>
+          <option value="amf">AMF (AMD)</option>
+        </select>
+      </label>
+    </div>
+
+    <div id="detailed-fields" hidden>
+      <label>CRF（空欄でプリセット既定）
+        <input id="crf" type="number" min="0" max="51" placeholder="18" />
+      </label>
+      <label>映像ビットレート上限 kbps（空欄で6GB上限から自動）
+        <input id="max-bitrate" type="number" min="100" placeholder="自動" />
+      </label>
+      <label>音声ビットレート kbps
+        <input id="audio-kbps" type="number" min="64" max="576" placeholder="192" />
+      </label>
+      <label>音ズレ補正 ms（正で音声を遅らせる）
+        <input id="offset-ms" type="number" value="0" />
+      </label>
+      <label class="check"><input id="two-pass" type="checkbox" /> 2パスを強制する</label>
+      <label>カスタム ffmpeg オプション（スペース区切り）
+        <input id="custom-args" type="text" placeholder="例: -tune animation" />
+      </label>
+    </div>
+  </section>
+
+  <section class="actions">
+    <button id="start" class="primary">エンコード開始</button>
+    <button id="cancel" hidden>キャンセル</button>
+  </section>
+
+  <section id="progress-area" hidden>
+    <div class="bar"><div id="bar-fill"></div></div>
+    <p id="progress-text">0%</p>
+  </section>
+
+  <section id="done-area" hidden>
+    <p id="done-text"></p>
+    <div class="actions">
+      <button id="open-folder">出力フォルダを開く</button>
+      <button id="play">再生して確認</button>
+      <button id="again">設定を変えて再エンコード</button>
+    </div>
+  </section>
+
+  <p id="error" class="error" hidden></p>
+
+  <details>
+    <summary>ログ</summary>
+    <pre id="log"></pre>
+  </details>
+
+  <footer>
+    <p>思想の元ネタ: <a href="https://tdenc.com/tdenc/" target="_blank" rel="noreferrer">つんでれんこ（窓屋）</a> へのリスペクトを込めて。
+    エンコードには <a href="https://ffmpeg.org/legal.html" target="_blank" rel="noreferrer">FFmpeg</a> を使用します（ライセンスは配布するビルドに従います）。</p>
+  </footer>
+
+  <script src="main.js"></script>
+</body>
+</html>
