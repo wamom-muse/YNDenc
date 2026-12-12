@@ -5,15 +5,46 @@ const { getCurrentWebview } = window.__TAURI__.webview;
 const $ = (id) => document.getElementById(id);
 const AUDIO_EXT = ["wav", "flac", "aac", "mp3", "m4a", "ogg", "opus", "aiff"];
 const IMAGE_EXT = ["png", "jpg", "jpeg", "webp", "bmp"];
+const TARGET_LABEL = { niconico: "ニコニコ", youtube: "Youtube", x: "Twitter" };
+
 let level = "omakase";
 let material = "auto";
 let themeId = "yandere";
 let themes = {};
-let uiMode = "wizard";
-let wizardStep = 1;
+let workbench = false;
+let settingsOpen = false;
+let screen = 1; // 1..7
+let questionIndex = -1; // >=0 のとき質問画面を表示中
+let questions = []; // {label, parent} の配列
+let lastProbe = null;
+let lastAssessment = null;
 let lastOutput = null;
 let running = false;
 
+// ------------------------------------------------------------ 永続設定 ---
+function saveSettings() {
+  localStorage.setItem("yndenc-settings", JSON.stringify({
+    level, themeId, workbench,
+    outputDir: $("output-dir").value,
+    sound: $("sound").checked,
+    afterEnabled: $("after-enabled").checked,
+    afterAction: $("after-action").value,
+  }));
+}
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem("yndenc-settings") || "{}");
+    if (s.level) level = s.level;
+    if (s.themeId) themeId = s.themeId;
+    workbench = !!s.workbench;
+    $("output-dir").value = s.outputDir || "";
+    $("sound").checked = s.sound !== false;
+    $("after-enabled").checked = !!s.afterEnabled;
+    $("after-action").value = s.afterAction || "sleep";
+  } catch (_) { /* 初回起動 */ }
+}
+
+// -------------------------------------------------------------- 共通UI ---
 function log(line) {
   const el = $("log");
   el.textContent += line + "\n";
@@ -33,44 +64,105 @@ function themeMessage(key) {
   return msg;
 }
 function selectedTargets() {
-  return [...document.querySelectorAll("#targets input:checked")].map((el) => el.value);
+  return [...document.querySelectorAll(".target-card.selected")].map((el) => el.dataset.target);
 }
 
-// ------------------------------------------------------------ wizard UI ---
-function applyUiMode() {
-  const wizard = uiMode === "wizard";
-  $("step-indicator").hidden = !wizard;
-  $("wizard-nav").hidden = !wizard;
-  document.querySelectorAll("section[data-step]").forEach((sec) => {
-    sec.hidden = wizard && Number(sec.dataset.step) !== wizardStep;
-  });
-  document.querySelectorAll("#step-indicator li").forEach((li) => {
-    li.classList.toggle("active", Number(li.dataset.step) === wizardStep);
-  });
-  $("wizard-back").disabled = wizardStep === 1;
-  $("wizard-next").hidden = wizardStep >= 3;
-  $("log-details").open = !wizard;
-}
-function gotoStep(step) {
-  wizardStep = Math.min(4, Math.max(1, step));
-  applyUiMode();
-}
-document.querySelectorAll("#ui-mode button").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    uiMode = btn.dataset.mode;
-    document.querySelectorAll("#ui-mode button").forEach((b) =>
-      b.classList.toggle("active", b === btn));
-    applyUiMode();
-  });
-});
-$("wizard-back").addEventListener("click", () => gotoStep(wizardStep - 1));
-$("wizard-next").addEventListener("click", () => {
-  if (wizardStep === 1 && !$("input-path").value.trim()) {
-    showError("まず素材をドロップしてください");
+// -------------------------------------------------------- 画面遷移管理 ---
+function render() {
+  document.body.classList.toggle("workbench", workbench);
+  document.body.classList.toggle("settings-open", settingsOpen);
+  $("mode-toggle").textContent = workbench ? "ウィザード" : "ワークベンチ";
+  $("settings-toggle").textContent = settingsOpen ? "閉じる" : "設定";
+  if (workbench) {
+    $("wizard-nav").hidden = true;
     return;
   }
+  for (let i = 1; i <= 7; i++) $(`screen-${i}`).hidden = true;
+  $("screen-questions").hidden = true;
+  $("screen-settings").hidden = true;
+  if (settingsOpen) {
+    $("screen-settings").hidden = false;
+    $("wizard-nav").hidden = true;
+    return;
+  }
+  if (questionIndex >= 0) $("screen-questions").hidden = false;
+  else $(`screen-${screen}`).hidden = false;
+  $("wizard-nav").hidden = screen >= 6 && questionIndex < 0;
+  $("wizard-back").disabled = screen === 1 && questionIndex < 0;
+}
+function gotoScreen(n) {
+  screen = n;
+  questionIndex = -1;
+  render();
+}
+
+// 質問画面: こだわり/詳細の項目を1つずつ出す
+function buildQuestions() {
+  restoreQuestions();
+  questions = [];
+  if (level === "omakase") return;
+  const labels = [...$("kodawari-fields").querySelectorAll(":scope > label")];
+  if (level === "detailed") {
+    labels.push(...$("detailed-fields").querySelectorAll(":scope > label"));
+  }
+  questions = labels.map((label) => ({ label, parent: label.parentNode }));
+}
+function restoreQuestions() {
+  for (const q of questions) q.parent.appendChild(q.label);
+}
+function showQuestion(index) {
+  questionIndex = index;
+  const slot = $("question-slot");
+  slot.innerHTML = "";
+  slot.appendChild(questions[index].label);
+  $("question-title").textContent = "質問";
+  $("question-progress").textContent = `${index + 1} / ${questions.length}`;
+  render();
+}
+
+$("wizard-next").addEventListener("click", () => {
   showError("");
-  gotoStep(wizardStep + 1);
+  if (questionIndex >= 0) {
+    if (questionIndex + 1 < questions.length) showQuestion(questionIndex + 1);
+    else { restoreQuestions(); gotoScreen(4); refreshTargetNotes(); }
+    return;
+  }
+  if (screen === 1) {
+    if (!$("input-path").value.trim()) { showError("まず素材をなげてください"); return; }
+    gotoScreen(2);
+  } else if (screen === 2) {
+    gotoScreen(3);
+  } else if (screen === 3) {
+    buildQuestions();
+    if (questions.length) showQuestion(0);
+    else { gotoScreen(4); refreshTargetNotes(); }
+  } else if (screen === 4) {
+    if (!selectedTargets().length) { showError("投稿先を1つ以上選んでください"); return; }
+    buildConfirm();
+    gotoScreen(5);
+  } else if (screen === 5) {
+    startEncode();
+  }
+});
+$("wizard-back").addEventListener("click", () => {
+  showError("");
+  if (questionIndex >= 0) {
+    if (questionIndex > 0) showQuestion(questionIndex - 1);
+    else { restoreQuestions(); gotoScreen(3); }
+    return;
+  }
+  if (screen === 4 && questions.length) { showQuestion(questions.length - 1); return; }
+  if (screen > 1) gotoScreen(screen - 1);
+});
+$("mode-toggle").addEventListener("click", () => {
+  workbench = !workbench;
+  if (workbench) restoreQuestions();
+  saveSettings();
+  render();
+});
+$("settings-toggle").addEventListener("click", () => {
+  settingsOpen = !settingsOpen;
+  render();
 });
 
 // ------------------------------------------------------------- settings ---
@@ -120,21 +212,13 @@ function collectSettings() {
   return settings;
 }
 function applySettings(settings, targets, theme) {
-  material = settings.material || "auto";
-  document.querySelectorAll("#material button").forEach((b) =>
-    b.classList.toggle("active", b.dataset.material === material));
+  setMaterial(settings.material || "auto");
   if (targets?.length) {
-    document.querySelectorAll("#targets input").forEach((el) => {
-      el.checked = targets.includes(el.value);
-    });
+    document.querySelectorAll(".target-card").forEach((el) =>
+      el.classList.toggle("selected", targets.includes(el.dataset.target)));
   }
   if (theme) setTheme(theme);
-  // Surface non-default values by switching to the detailed level.
-  level = "detailed";
-  document.querySelectorAll("#level button").forEach((b) =>
-    b.classList.toggle("active", b.dataset.level === level));
-  $("kodawari-fields").hidden = false;
-  $("detailed-fields").hidden = false;
+  setLevel("detailed");
   $("preset").value = settings.preset || "omakase";
   $("post-target").value = settings.post_target || "auto";
   $("max-height").value = settings.max_height ?? "";
@@ -151,71 +235,86 @@ function applySettings(settings, targets, theme) {
   $("keep-resolution").checked = !!settings.keep_original_resolution;
   $("custom-args").value = (settings.custom_args || []).join(" ");
   refreshAssessment();
+  buildConfirm();
+}
+function setMaterial(value) {
+  material = value;
+  document.querySelectorAll("#material .option-button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.material === value));
+}
+function setLevel(value) {
+  level = value;
+  document.querySelectorAll("#level .option-button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.level === value));
+  saveSettings();
+  refreshAssessment();
 }
 function setTheme(id) {
   themeId = id;
   document.querySelectorAll("#theme button").forEach((b) =>
     b.classList.toggle("active", b.dataset.theme === id));
+  saveSettings();
   themeMessage(running ? "encoding" : "idle_ready");
 }
 document.querySelectorAll("#theme button").forEach((btn) =>
   btn.addEventListener("click", () => setTheme(btn.dataset.theme)));
-document.querySelectorAll("#material button").forEach((btn) =>
-  btn.addEventListener("click", () => {
-    material = btn.dataset.material;
-    document.querySelectorAll("#material button").forEach((b) =>
-      b.classList.toggle("active", b === btn));
+document.querySelectorAll("#material .option-button").forEach((btn) =>
+  btn.addEventListener("click", () => setMaterial(btn.dataset.material)));
+document.querySelectorAll("#level .option-button").forEach((btn) =>
+  btn.addEventListener("click", () => setLevel(btn.dataset.level)));
+document.querySelectorAll(".target-card").forEach((card) =>
+  card.addEventListener("click", () => {
+    card.classList.toggle("selected");
+    refreshTargetNotes();
   }));
-document.querySelectorAll("#level button").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    level = btn.dataset.level;
-    document.querySelectorAll("#level button").forEach((b) =>
-      b.classList.toggle("active", b === btn));
-    $("kodawari-fields").hidden = level === "omakase";
-    $("detailed-fields").hidden = level !== "detailed";
-    refreshAssessment();
-  });
+["output-dir", "sound", "after-enabled", "after-action"].forEach((id) =>
+  $(id).addEventListener("change", saveSettings));
+$("open-output-dir").addEventListener("click", () => {
+  const dir = $("output-dir").value.trim();
+  if (dir) invoke("open_path", { path: dir });
+  else showError("書き出し先が未指定です（素材と同じフォルダに出力します）");
 });
 
 // ------------------------------------------------------------ input info ---
 async function describeInput() {
   const path = $("input-path").value.trim();
   const info = $("input-info");
-  if (!path) { info.hidden = true; return; }
+  if (!path) { info.textContent = "素材がまだありません"; return; }
   themeMessage("analyzing");
   try {
     const p = await invoke("probe", { path });
-    let text;
-    if (IMAGE_EXT.includes(ext(path))) {
-      text = `静止画 ${p.width}x${p.height}（音声と合わせて楽曲動画にします）`;
-    } else {
-      text = `${p.width}x${p.height} / ${p.fps.toFixed(3)}fps${p.is_vfr ? " (VFR→CFR化)" : ""} / ${p.duration_secs.toFixed(1)}秒 / ${p.video_codec}`;
-      text += p.has_audio
-        ? `\n音声: ${p.audio_codec} ${p.audio_sample_rate}Hz ${p.audio_channels}ch`
-        : "\n音声: なし";
-    }
-    if ($("audio-path").value.trim()) text += `\n音声ファイル: ${$("audio-path").value.trim()}`;
-    info.textContent = text;
-    info.hidden = false;
+    lastProbe = p;
+    const isImage = IMAGE_EXT.includes(ext(path));
+    $("input-icon").src = isImage ? "assets/icon-image-audio.png" : "assets/icon-video.png";
+    info.textContent = isImage
+      ? `静止画 ${p.width}x${p.height}\n音声と合わせて楽曲動画にします`
+      : `${p.width}x${p.height} / ${p.fps.toFixed(3)}fps${p.is_vfr ? " (VFR→CFR化)" : ""}\n${p.duration_secs.toFixed(1)}秒 / ${p.video_codec}` +
+        (p.has_audio
+          ? `\n音声: ${p.audio_codec} ${p.audio_sample_rate}Hz ${p.audio_channels}ch`
+          : "\n音声: なし");
   } catch (e) {
+    lastProbe = null;
     info.textContent = `解析できません: ${e}`;
-    info.hidden = false;
   }
+  const audio = $("audio-path").value.trim();
+  $("audio-row").hidden = !audio;
+  if (audio) $("audio-info").textContent = audio.split(/[\\/]/).pop();
 }
 async function refreshAssessment() {
   const input = $("input-path").value.trim();
   const el = $("assessment");
-  if (!input) { el.hidden = true; return; }
+  if (!input) { el.hidden = true; lastAssessment = null; return; }
   try {
     const a = await invoke("assess", {
       request: {
         input,
         external_audio: $("audio-path").value.trim() || null,
-        output: null,
+        output: null, output_dir: null,
         settings: collectSettings(),
         targets: selectedTargets(),
       },
     });
+    lastAssessment = a;
     const kind = a.kind === "short" ? "ショート投稿できます" : "通常投稿になります";
     let html = `<span class="kind">ニコニコ投稿区分: ${kind}</span>`;
     html += `\n出力: ${a.output_width}x${a.output_height} / ${a.output_fps}fps`;
@@ -226,6 +325,7 @@ async function refreshAssessment() {
     el.hidden = false;
   } catch (_) {
     el.hidden = true;
+    lastAssessment = null;
   }
 }
 function acceptPaths(paths) {
@@ -235,6 +335,7 @@ function acceptPaths(paths) {
   }
   describeInput();
   refreshAssessment();
+  if (!workbench && !running) gotoScreen(2);
 }
 getCurrentWebview().onDragDropEvent((event) => {
   const zone = $("drop-zone");
@@ -246,8 +347,66 @@ getCurrentWebview().onDragDropEvent((event) => {
 });
 $("input-path").addEventListener("change", () => { describeInput(); refreshAssessment(); });
 $("audio-path").addEventListener("change", () => { describeInput(); refreshAssessment(); });
-document.querySelectorAll("select, input").forEach((el) =>
+document.querySelectorAll("#fields-source select, #fields-source input").forEach((el) =>
   el.addEventListener("change", refreshAssessment));
+
+// ------------------------------------------------------- 投稿先の注意 ---
+function refreshTargetNotes() {
+  const notes = [];
+  const targets = selectedTargets();
+  const duration = lastProbe?.duration_secs;
+  if (targets.includes("niconico") && lastAssessment) {
+    notes.push(lastAssessment.kind === "short"
+      ? "ニコニコ: ショート投稿できます"
+      : "ニコニコ: 通常投稿になります");
+  }
+  if (targets.includes("x") && duration != null && duration > 140) {
+    notes.push(`<span class="warn">Twitter: ${Math.round(duration)}秒は無料アカウントの140秒制限を超えます（Premiumなら投稿可）。切り抜きも検討してください</span>`);
+  }
+  if (targets.length > 1) notes.push("複数選択中: まとめて出力します（_nico / _yt / _x）");
+  $("target-notes").innerHTML = notes.join("\n");
+}
+
+// ------------------------------------------------------------ 確認画面 ---
+function buildConfirm() {
+  const s = collectSettings();
+  const targets = selectedTargets();
+  const materialLabel = { auto: "おまかせ", anime_mmd: "アニメ・MMD", live_game: "実写・ゲーム" }[material];
+  const rows = [
+    ["プリセット", s.preset === "omakase" ? "おまかせ" : s.preset],
+    ["動画タイプ", materialLabel],
+    ["投稿先", targets.map((t) => TARGET_LABEL[t]).join("、") || "未選択"],
+    ["解像度", s.max_height ? `${s.max_height}pまで` : "自動"],
+  ];
+  if (level !== "omakase") {
+    rows.push(["ニコニコ投稿区分", { auto: "自動判定", normal: "通常", short: "ショート化" }[s.post_target]]);
+    rows.push(["60fps維持", s.keep_60fps ? "する" : "30fps化"]);
+    rows.push(["ラウドネス調整", s.loudnorm ? "する" : "しない"]);
+    rows.push(["無劣化MUX", { auto_mux: "自動", force_copy_video: "強制", force_reencode: "常に再エンコード" }[s.mux_mode]]);
+  }
+  if (s.trim_start_secs != null || s.trim_end_secs != null) {
+    rows.push(["切り抜き", `${s.trim_start_secs ?? 0}秒 〜 ${s.trim_end_secs ?? "最後"}秒`]);
+  }
+  if ($("output-dir").value.trim()) rows.push(["書き出し先", $("output-dir").value.trim()]);
+  $("confirm-left").innerHTML = rows
+    .map(([k, v]) => `<div>${k}：${v}</div>`).join("");
+
+  const a = lastAssessment;
+  let right = "";
+  if (a) {
+    right += `<div>${a.output_width}x${a.output_height}</div>`;
+    right += `<div>${a.output_fps} fps</div>`;
+    right += `<div>${a.audio_tier_kbps} kbps</div>`;
+    const orient = a.output_width >= a.output_height ? "横動画" : "縦動画";
+    const dur = lastProbe?.duration_secs;
+    const durMemo = dur != null ? (dur <= 180 ? "・180秒以内" : "・180秒以上") : "";
+    right += `<div class="memo"><img src="assets/icon-niconico.png" alt="" />${orient}${durMemo}` +
+      (a.kind === "short" ? "（ショート）" : "") + "</div>";
+  } else {
+    right = "<div>素材を解析すると出力予定が表示されます</div>";
+  }
+  $("confirm-right").innerHTML = right;
+}
 
 // --------------------------------------------------------------- presets ---
 async function refreshPresets() {
@@ -290,14 +449,8 @@ $("delete-preset").addEventListener("click", async () => {
 });
 
 // ---------------------------------------------------------------- encode ---
-function setRunning(value) {
-  running = value;
-  $("start").disabled = value;
-  $("cancel").hidden = !value;
-  $("progress-area").hidden = !value;
-  if (value) { $("done-area").hidden = true; showError(""); }
-}
 function completionSound() {
+  if (!$("sound").checked) return;
   try {
     const ctx = new AudioContext();
     const notes = themeId === "yandere" ? [880, 660, 990] : themeId === "tsundere" ? [660, 880] : [880];
@@ -313,16 +466,16 @@ function completionSound() {
     });
   } catch (_) { /* sound is optional */ }
 }
-
-$("start").addEventListener("click", async () => {
+async function startEncode() {
   const input = $("input-path").value.trim();
-  if (!input) { showError("素材をドロップするか、パスを入力してください"); gotoStep(1); return; }
+  if (!input) { showError("素材をなげるか、パスを入力してください"); gotoScreen(1); return; }
   const targets = selectedTargets();
-  if (!targets.length) { showError("投稿先を1つ以上選んでください"); gotoStep(2); return; }
-  const after = $("after-action").value;
-  if (after && !confirm(`完了の60秒後にPCを${after === "sleep" ? "スリープ" : "シャットダウン"}します。よろしいですか？`)) return;
-  setRunning(true);
-  gotoStep(3);
+  if (!targets.length) { showError("投稿先を1つ以上選んでください"); gotoScreen(4); return; }
+  if ($("after-enabled").checked &&
+      !confirm(`完了の60秒後にPCを${$("after-action").value === "sleep" ? "スリープ" : "シャットダウン"}します。よろしいですか？`)) return;
+  running = true;
+  showError("");
+  gotoScreen(6);
   themeMessage(targets.length > 1 ? "multi_target_start" : "encoding");
   $("bar-fill").style.width = "0%";
   $("progress-text").textContent = "開始中…";
@@ -333,24 +486,31 @@ $("start").addEventListener("click", async () => {
         input,
         external_audio: $("audio-path").value.trim() || null,
         output: $("output-path").value.trim() || null,
+        output_dir: $("output-dir").value.trim() || null,
         settings: collectSettings(),
         targets,
       },
     });
   } catch (e) {
-    setRunning(false);
+    running = false;
     showError(String(e));
+    gotoScreen(5);
   }
-});
+}
+$("start-workbench").addEventListener("click", () => { buildConfirm(); startEncode(); });
 $("cancel").addEventListener("click", () => invoke("cancel_encode"));
 
 listen("encode-progress", (event) => {
   const { percent, target, speed, eta_secs, pass } = event.payload;
   $("bar-fill").style.width = `${percent.toFixed(1)}%`;
-  let text = `[${target}] ${percent.toFixed(1)}%`;
-  if (pass) text += ` パス${pass}/2`;
-  if (speed) text += ` / x${speed.toFixed(2)}`;
-  if (eta_secs != null) text += ` / 残り約${Math.ceil(eta_secs)}秒`;
+  let text = "";
+  if (eta_secs != null) {
+    text += eta_secs >= 60 ? `残り約${Math.ceil(eta_secs / 60)}分：` : `残り約${Math.ceil(eta_secs)}秒：`;
+  }
+  text += `${Math.floor(percent)}%`;
+  if (target) text = `[${target}] ` + text;
+  if (pass) text += `（パス${pass}/2）`;
+  if (speed) text += ` x${speed.toFixed(2)}`;
   $("progress-text").textContent = text;
 });
 listen("encode-log", (event) => log(event.payload));
@@ -362,7 +522,7 @@ listen("encode-target-error", (event) => {
   log(`[${event.payload.target}] 失敗: ${event.payload.error}`);
 });
 listen("encode-all-done", async (event) => {
-  setRunning(false);
+  running = false;
   const results = event.payload.results;
   const okCount = results.filter((r) => r.ok).length;
   $("done-text").textContent = themeMessage(
@@ -371,20 +531,19 @@ listen("encode-all-done", async (event) => {
     `<li>${r.ok ? "OK" : "失敗"} [${r.target}] ${r.ok ? r.output : r.error}</li>`).join("");
   const firstOk = results.find((r) => r.ok);
   if (firstOk) lastOutput = firstOk.output;
-  $("done-area").hidden = false;
-  gotoStep(4);
+  gotoScreen(7);
   completionSound();
   invoke("notify", { title: "YNDenc", body: `エンコード完了 (${okCount}/${results.length})` });
-  const after = $("after-action").value;
-  if (after && okCount > 0) {
-    log(`60秒後に${after}します`);
-    invoke("schedule_power_action", { action: after, delaySecs: 60 });
+  if ($("after-enabled").checked && okCount > 0) {
+    log(`60秒後に${$("after-action").value}します`);
+    invoke("schedule_power_action", { action: $("after-action").value, delaySecs: 60 });
   }
 });
 listen("encode-cancelled", () => {
-  setRunning(false);
+  running = false;
   themeMessage("cancelled");
   showError("キャンセルしました（不完全な出力は削除済み）");
+  gotoScreen(5);
 });
 
 $("open-folder").addEventListener("click", () => {
@@ -393,11 +552,17 @@ $("open-folder").addEventListener("click", () => {
   invoke("open_path", { path: dir });
 });
 $("play").addEventListener("click", () => lastOutput && invoke("open_path", { path: lastOutput }));
-$("again").addEventListener("click", () => gotoStep(2));
+$("again").addEventListener("click", () => { buildConfirm(); gotoScreen(5); });
 
 // ------------------------------------------------------------------ init ---
 (async () => {
-  applyUiMode();
+  loadSettings();
+  setMaterial(material);
+  document.querySelectorAll("#level .option-button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.level === level));
+  document.querySelectorAll("#theme button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.theme === themeId));
+  render();
   try {
     const list = await invoke("themes");
     for (const t of list) themes[t.id] = t;
@@ -407,9 +572,8 @@ $("again").addEventListener("click", () => gotoStep(2));
   try {
     const b = await invoke("binaries");
     $("binary-status").textContent = b.ffmpeg && b.ffprobe
-      ? b.ffmpeg
+      ? ""
       : "ffmpeg / ffprobe が見つかりません。PATHに置くか、アプリと同じフォルダに配置してください";
-    if (!b.ffmpeg || !b.ffprobe) $("start").disabled = true;
   } catch (e) {
     $("binary-status").textContent = `確認に失敗: ${e}`;
   }
