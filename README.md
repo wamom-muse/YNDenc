@@ -5,13 +5,14 @@
 
 - 外部ツールは `ffprobe`（入力解析）＋ `ffmpeg`（前処理・エンコード・MUX）の2バイナリのみ
 - GUI（Tauri: Rust + 軽量Webフロントエンド）と CLI が同じ Rust コアを共有
-- 仕様書: [docs/spec.md](docs/spec.md)
+- 仕様書: [docs/spec.md](docs/spec.md)（公式仕様との照合メモ: [docs/niconico-spec-notes.md](docs/niconico-spec-notes.md)）
 
 ## できること（MVP）
 
 - 動画のドラッグ＆ドロップ、映像＋音声の同時ドロップによる**音声差し替え**
 - 質問レベル切替: おまかせ（すこし）／こだわり（ふつう）／詳細（おおい）
-- ニコニコ推奨準拠の自動判定: H.264 High / yuv420p / BT.709、CFR化（60fps上限）、Closed GOP 5秒、AAC-LC 2ch、48kHz超はダウンサンプル
+- ニコニコ公式推奨準拠の自動判定: H.264 High / yuv420p / BT.709 / CABAC、元のfpsを維持してCFR化（60fps超は整数で割る）、推奨解像度1920x1080（縦長1080x1920）以下へ自動縮小、Closed GOP 5秒、AAC-LC 2ch 192kbps、48kHz超はダウンサンプル
+- **投稿区分の判定表示**: 作った動画がショート投稿できるか通常投稿になるかを理由付きで表示し、サーバーで生成される画質・音質も予測。9:16パディングでのショート化にも対応
 - 長尺で6GBを超える場合の映像ビットレート自動キャップ
 - VFR入力の自動CFR化、HDR入力のBT.709 SDRトーンマップ（zscale入りffmpegが必要）
 - 進捗バー・残り時間・速度表示、ログ、キャンセル（不完全な出力は自動削除）
