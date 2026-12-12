@@ -38,8 +38,9 @@
           </figure>
         </div>
       </div>
-      <details class="manual-input">
-        <summary>パスを直接入力</summary>
+      <div class="manual-input">
+        <button id="manual-toggle" class="text-button">▶ パスを直接入力</button>
+        <div id="manual-fields" hidden>
         <label>動画 / 静止画ファイル
           <input id="input-path" type="text" placeholder="パスを入力" />
         </label>
@@ -49,7 +50,8 @@
         <label>出力先ファイル（任意・単一ターゲット時のみ）
           <input id="output-path" type="text" placeholder="未指定なら自動" />
         </label>
-      </details>
+        </div>
+      </div>
     </section>
 
     <!-- 画面2: 入力素材の確認 -->
@@ -131,10 +133,10 @@
           <button id="save-preset">現在の設定を保存</button>
         </div>
       </div>
-      <details id="log-details">
-        <summary>ログ</summary>
-        <pre id="log"></pre>
-      </details>
+      <div>
+        <button id="log-toggle" class="text-button">▶ ログ</button>
+        <pre id="log" hidden></pre>
+      </div>
     </section>
 
     <!-- 画面6: エンコード中 -->
