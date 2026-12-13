@@ -62,6 +62,9 @@ function showError(msg) {
 function ext(path) {
   return (path.split(".").pop() || "").toLowerCase();
 }
+function themeText(key, fallback) {
+  return themes[themeId]?.messages?.[key] || fallback;
+}
 function themeMessage(key) {
   const msg = themes[themeId]?.messages?.[key] || "";
   if (msg) $("theme-message").textContent = msg;
@@ -77,13 +80,10 @@ function render() {
   document.body.classList.toggle("settings-open", settingsOpen);
   $("mode-toggle").textContent = workbench ? "ウィザード" : "ワークベンチ";
   $("settings-toggle").textContent = settingsOpen ? "閉じる" : "設定";
-  if (workbench) {
-    $("wizard-nav").hidden = true;
-    return;
-  }
   for (let i = 1; i <= 7; i++) $(`screen-${i}`).hidden = true;
   $("screen-questions").hidden = true;
   $("screen-settings").hidden = true;
+  $("fields-source").hidden = !(workbench && screen === 5 && !settingsOpen);
   if (settingsOpen) {
     $("screen-settings").hidden = false;
     $("wizard-nav").hidden = true;
@@ -93,6 +93,9 @@ function render() {
   else $(`screen-${screen}`).hidden = false;
   $("wizard-nav").hidden = screen >= 6 && questionIndex < 0;
   $("wizard-back").disabled = screen === 1 && questionIndex < 0;
+  $("wizard-next").disabled =
+    (screen === 1 && questionIndex < 0 && !$("input-path").value.trim()) ||
+    (screen === 4 && questionIndex < 0 && !selectedTargets().length);
 }
 function gotoScreen(n) {
   screen = n;
@@ -259,6 +262,7 @@ function setTheme(id) {
     b.classList.toggle("active", b.dataset.theme === id));
   saveSettings();
   themeMessage(running ? "encoding" : "idle_ready");
+  if (screen === 4) refreshTargetNotes();
 }
 document.querySelectorAll("#theme button").forEach((btn) =>
   btn.addEventListener("click", () => setTheme(btn.dataset.theme)));
@@ -283,6 +287,11 @@ $("manual-toggle").addEventListener("click", () => {
   const fields = $("manual-fields");
   fields.hidden = !fields.hidden;
   $("manual-toggle").textContent = (fields.hidden ? "▶" : "▼") + " パスを直接入力";
+});
+$("advanced-toggle").addEventListener("click", () => {
+  const block = $("advanced-block");
+  block.hidden = !block.hidden;
+  $("advanced-toggle").textContent = (block.hidden ? "▶" : "▼") + " マイプリセット・ログ";
 });
 $("log-toggle").addEventListener("click", () => {
   const logEl = $("log");
@@ -317,10 +326,9 @@ async function describeInput() {
 }
 async function refreshAssessment() {
   const input = $("input-path").value.trim();
-  const el = $("assessment");
-  if (!input) { el.hidden = true; lastAssessment = null; return; }
+  if (!input) { lastAssessment = null; return; }
   try {
-    const a = await invoke("assess", {
+    lastAssessment = await invoke("assess", {
       request: {
         input,
         external_audio: $("audio-path").value.trim() || null,
@@ -329,17 +337,7 @@ async function refreshAssessment() {
         targets: selectedTargets(),
       },
     });
-    lastAssessment = a;
-    const kind = a.kind === "short" ? "ショート投稿できます" : "通常投稿になります";
-    let html = `<span class="kind">ニコニコ投稿区分: ${kind}</span>`;
-    html += `\n出力: ${a.output_width}x${a.output_height} / ${a.output_fps}fps`;
-    html += `\nサーバー生成: 映像 ${a.video_tiers.join("/")} ・ 音声 ${a.audio_tier_kbps}kbps`;
-    for (const r of a.reasons) html += `\n- ${r}`;
-    for (const w of a.warnings) html += `\n<span class="warn">警告: ${w}</span>`;
-    el.innerHTML = html;
-    el.hidden = false;
   } catch (_) {
-    el.hidden = true;
     lastAssessment = null;
   }
 }
@@ -360,26 +358,27 @@ getCurrentWebview().onDragDropEvent((event) => {
     acceptPaths(event.payload.paths);
   } else zone.classList.remove("over");
 });
-$("input-path").addEventListener("change", () => { describeInput(); refreshAssessment(); });
+$("input-path").addEventListener("change", () => { describeInput(); refreshAssessment(); render(); });
+$("input-path").addEventListener("input", render);
 $("audio-path").addEventListener("change", () => { describeInput(); refreshAssessment(); });
 document.querySelectorAll("#fields-source select, #fields-source input").forEach((el) =>
   el.addEventListener("change", refreshAssessment));
 
 // ------------------------------------------------------- 投稿先の注意 ---
 function refreshTargetNotes() {
+  $("targets-title").textContent = themeText("targets_heading", "どこに投稿しますか？");
   const notes = [];
   const targets = selectedTargets();
   const duration = lastProbe?.duration_secs;
-  if (targets.includes("niconico") && lastAssessment) {
-    notes.push(lastAssessment.kind === "short"
-      ? "ニコニコ: ショート投稿できます"
-      : "ニコニコ: 通常投稿になります");
+  if (targets.some((t) => t !== "niconico")) {
+    notes.push(themeText("target_other", ""));
   }
   if (targets.includes("x") && duration != null && duration > 140) {
     notes.push(`<span class="warn">Twitter: ${Math.round(duration)}秒は無料アカウントの140秒制限を超えます（Premiumなら投稿可）。切り抜きも検討してください</span>`);
   }
   if (targets.length > 1) notes.push("複数選択中: まとめて出力します（_nico / _yt / _x）");
-  $("target-notes").innerHTML = notes.join("\n");
+  $("target-notes").innerHTML = notes.filter(Boolean).join("\n");
+  render();
 }
 
 // ------------------------------------------------------------ 確認画面 ---
@@ -417,10 +416,34 @@ function buildConfirm() {
     const durMemo = dur != null ? (dur <= 180 ? "・180秒以内" : "・180秒以上") : "";
     right += `<div class="memo"><img src="assets/icon-niconico.png" alt="" />${orient}${durMemo}` +
       (a.kind === "short" ? "（ショート）" : "") + "</div>";
+    if (targets.includes("niconico")) {
+      const kind = a.kind === "short" ? "ショート投稿できます" : "通常投稿になります";
+      right += `<div class="assessment">ニコニコ投稿区分: ${kind}` +
+        `\nサーバー生成: 映像 ${a.video_tiers.join("/")} ・ 音声 ${a.audio_tier_kbps}kbps`;
+      for (const r of a.reasons) right += `\n- ${r}`;
+      for (const w of a.warnings) right += `\n<span class="warn">警告: ${w}</span>`;
+      right += "</div>";
+    }
   } else {
     right = "<div>素材を解析すると出力予定が表示されます</div>";
   }
+  const COMPAT = {
+    niconico: "ニコニコ動画互換（H.264 High / AAC / 6GB上限基準）",
+    youtube: "YouTube互換（高ビットレート・元解像度/60fps維持・320kbps AAC）",
+    x: "X（Twitter）互換（1080p以下・軽量ビットレート・SNS上限準拠）",
+  };
+  if (targets.length) {
+    right += `<div class="compat">${targets.length > 1 ? "一括生成：" : ""}` +
+      targets.map((t) => `<span class="compat-badge">${COMPAT[t]}</span>`).join("") + "</div>";
+  }
   $("confirm-right").innerHTML = right;
+  const showAdvanced = workbench || level !== "omakase";
+  $("advanced-toggle").hidden = !showAdvanced;
+  if (workbench) {
+    $("advanced-block").hidden = false;
+    $("advanced-toggle").textContent = "▼ マイプリセット・ログ";
+  }
+  else if (!showAdvanced) $("advanced-block").hidden = true;
 }
 
 // --------------------------------------------------------------- presets ---
@@ -540,8 +563,7 @@ listen("encode-all-done", async (event) => {
   running = false;
   const results = event.payload.results;
   const okCount = results.filter((r) => r.ok).length;
-  $("done-text").textContent = themeMessage(
-    okCount === results.length ? "encoding_done" : "error_recovered");
+  themeMessage(okCount === results.length ? "encoding_done" : "error_recovered");
   $("results").innerHTML = results.map((r) =>
     `<li>${r.ok ? "OK" : "失敗"} [${r.target}] ${r.ok ? r.output : r.error}</li>`).join("");
   const firstOk = results.find((r) => r.ok);

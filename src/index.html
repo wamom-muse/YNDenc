@@ -66,7 +66,6 @@
           <div id="audio-info" class="input-info"></div>
         </div>
       </div>
-      <div id="assessment" class="assessment" hidden></div>
     </section>
 
     <!-- 画面3: 動画タイプ選択 -->
@@ -97,7 +96,7 @@
 
     <!-- 画面4: 投稿先選択 -->
     <section class="screen" id="screen-4" hidden>
-      <h2 class="screen-title">どこに投稿しますか？</h2>
+      <h2 class="screen-title" id="targets-title">どこに投稿しますか？</h2>
       <div class="target-cards" id="targets">
         <button class="target-card selected" data-target="niconico">
           <img src="assets/icon-niconico.png" alt="" /><span>ニコニコ</span>
@@ -121,6 +120,8 @@
         <div id="confirm-right" class="confirm-right"></div>
       </div>
       <div class="actions workbench-only"><button id="start-workbench" class="primary">エンコード開始</button></div>
+      <button id="advanced-toggle" class="text-button" hidden>▶ マイプリセット・ログ</button>
+      <div id="advanced-block" hidden>
       <div class="preset-block">
         <h3>マイプリセット</h3>
         <div class="preset-row">
@@ -136,6 +137,7 @@
       <div>
         <button id="log-toggle" class="text-button">▶ ログ</button>
         <pre id="log" hidden></pre>
+      </div>
       </div>
     </section>
 
@@ -156,7 +158,7 @@
 
     <!-- 画面7: 完了 -->
     <section class="screen" id="screen-7" hidden>
-      <h2 class="screen-title">エンコード中</h2>
+      <h2 class="screen-title">エンコード完了</h2>
       <div class="encoding-row">
         <img class="mascot" src="assets/icon-mascot.png" alt="" />
         <div class="progress-wrap">
@@ -164,7 +166,6 @@
           <div class="bar"><div class="bar-fill-done"></div></div>
         </div>
       </div>
-      <p id="done-text"></p>
       <ul id="results"></ul>
       <div class="done-actions">
         <span class="next-drop-hint">素材をなげて次のエンコ</span>
@@ -224,12 +225,14 @@
           <p class="credit">
             <a href="https://tdenc.com/tdenc/" target="_blank" rel="noreferrer">つんでれんこ（窓屋）</a>へのリスペクトを込めて
           </p>
+          <p class="settings-footer">エンコードには <a href="https://ffmpeg.org/legal.html" target="_blank" rel="noreferrer">FFmpeg</a> を使用します（ライセンスは配布するビルドに従います）。</p>
         </div>
       </div>
     </section>
 
     <!-- 質問項目の置き場（ワークベンチではそのまま表示） -->
     <section id="fields-source" hidden>
+      <h3>詳細設定（ワークベンチ）</h3>
       <div id="kodawari-fields">
         <label>プリセット
           <select id="preset">
@@ -311,9 +314,6 @@
     <button id="wizard-next" class="primary">すすむ</button>
   </nav>
 
-  <footer>
-    <p>エンコードには <a href="https://ffmpeg.org/legal.html" target="_blank" rel="noreferrer">FFmpeg</a> を使用します（ライセンスは配布するビルドに従います）。</p>
-  </footer>
 
   <script src="main.js"></script>
 </body>
