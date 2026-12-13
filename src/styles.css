@@ -164,24 +164,28 @@ input[type="text"], input[type="number"], select {
 footer { font-size: 12px; opacity: .6; padding-top: 10px; }
 
 /* ワークベンチ: 全画面を縦に並べる */
-body.workbench .screen { display: block !important; border-top: 2px solid #8885; padding: 8px 0 26px; }
-body.workbench #screen-settings, body.workbench #screen-questions { display: none !important; }
-body.workbench.settings-open #screen-settings { display: block !important; }
-body.workbench #fields-source { display: block !important; border-top: 2px solid #8885; padding: 18px 0; }
+body.workbench #fields-source:not([hidden]) { display: block; border-top: 2px solid #8885; padding: 18px 0; }
 body.workbench #fields-source label { display: block; margin: 12px 0; font-size: 15px; }
 body.workbench #fields-source label.check { display: flex; }
 body.workbench #fields-source select, body.workbench #fields-source input[type="text"],
 body.workbench #fields-source input[type="number"] { display: block; margin-top: 4px; min-width: 340px; }
-body.workbench #wizard-nav { display: none; }
 body.workbench .screen-title { font-size: 28px; }
 
 .workbench-only { display: none; }
 body.workbench .workbench-only { display: flex; }
 .wizard-nav[hidden], .screen[hidden] { display: none !important; }
-body.workbench .screen[hidden] { display: block !important; }
 body.workbench #screen-settings[hidden], body.workbench #screen-questions[hidden] { display: none !important; }
 
 .text-button { background: none; border: none; color: inherit; font-size: 15px; cursor: pointer; padding: 4px 0; }
 [hidden] { display: none !important; }
-body.workbench .screen[hidden] { display: block !important; }
 body.workbench #screen-settings[hidden], body.workbench #screen-questions[hidden] { display: none !important; }
+
+.settings-footer { font-size: 12px; opacity: .6; margin-top: 18px; }
+.compat { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
+.compat-badge { background: #e8f0fe; border-radius: 8px; padding: 6px 10px; font-size: 14px; }
+#fields-source { border-top: 2px solid #8885; padding: 18px 0; }
+#fields-source label { display: block; margin: 12px 0; font-size: 15px; }
+#fields-source label.check { display: flex; }
+#fields-source select, #fields-source input[type="text"],
+#fields-source input[type="number"] { display: block; margin-top: 4px; min-width: 340px; }
+button:disabled { opacity: .45; cursor: default; }
