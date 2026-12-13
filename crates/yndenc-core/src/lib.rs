@@ -1910,7 +1910,12 @@ mod tests {
         p.color_transfer = Some("smpte2084".into());
         let plan = resolve(&p, &EncodeSettings::default(), false);
         assert!(plan.video_filter.contains("tonemap=hable"));
-        assert!(plan.video_filter.ends_with("format=yuv420p"));
+        // zscale chain ends in format=yuv420p; the no-zscale fallback
+        // appends gamma compensation after it.
+        assert!(
+            plan.video_filter.ends_with("format=yuv420p")
+                || plan.video_filter.ends_with("eq=gamma=1.4")
+        );
     }
 
     #[test]
