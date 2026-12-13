@@ -193,6 +193,8 @@ pub enum HardwareEncoder {
     Nvenc,
     Qsv,
     Amf,
+    /// Apple VideoToolbox (macOS).
+    VideoToolbox,
 }
 
 impl HardwareEncoder {
@@ -202,6 +204,7 @@ impl HardwareEncoder {
             "nvenc" => Some(Self::Nvenc),
             "qsv" => Some(Self::Qsv),
             "amf" => Some(Self::Amf),
+            "videotoolbox" | "vt" | "apple" => Some(Self::VideoToolbox),
             _ => None,
         }
     }
@@ -1086,6 +1089,14 @@ pub fn build_ffmpeg_args(
             HardwareEncoder::Qsv => {
                 a.extend(["-c:v".into(), "h264_qsv".into()]);
                 a.extend(["-global_quality".into(), plan.crf.to_string()]);
+            }
+            HardwareEncoder::VideoToolbox => {
+                a.extend(["-c:v".into(), "h264_videotoolbox".into()]);
+                // q:v is 1-100 (higher is better); map CRF roughly onto it.
+                let q = (100i32 - plan.crf as i32 * 2).clamp(1, 100);
+                a.extend(["-q:v".into(), q.to_string()]);
+                a.extend(["-allow_sw".into(), "1".into()]);
+                a.extend(["-realtime".into(), "0".into()]);
             }
             HardwareEncoder::Amf => {
                 a.extend(["-c:v".into(), "h264_amf".into()]);
