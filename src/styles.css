@@ -189,3 +189,6 @@ body.workbench #screen-settings[hidden], body.workbench #screen-questions[hidden
 #fields-source select, #fields-source input[type="text"],
 #fields-source input[type="number"] { display: block; margin-top: 4px; min-width: 340px; }
 button:disabled { opacity: .45; cursor: default; }
+
+.audio-note { font-size: 14px; opacity: .85; }
+.audio-spec { font-size: 13px; line-height: 1.7; background: #f4f6fb; border-radius: 8px; padding: 10px 12px; margin-top: 6px; }
