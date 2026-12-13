@@ -410,7 +410,17 @@ function buildConfirm() {
   if (a) {
     right += `<div>${a.output_width}x${a.output_height}</div>`;
     right += `<div>${a.output_fps} fps</div>`;
-    right += `<div>${a.audio_tier_kbps} kbps</div>`;
+    const srKhz = a.output_sample_rate >= 1000
+      ? `${a.output_sample_rate / 1000}kHz` : `${a.output_sample_rate}Hz`;
+    const audioWhy = a.audio_tier_kbps >= 576
+      ? "素材が高音質なので、サーバー高音質576kbps生成を狙います"
+      : a.audio_tier_kbps >= 320
+        ? "サーバー高音質320kbps生成を狙います"
+        : "ニコニコ推奨の安定基準です";
+    right += `<div>${a.output_audio_kbps} kbps</div>`;
+    if (targets.includes("niconico")) {
+      right += `<div class="audio-note">音声：AAC-LC / ${srKhz} / 2ch（${audioWhy}）</div>`;
+    }
     const orient = a.output_width >= a.output_height ? "横動画" : "縦動画";
     const dur = lastProbe?.duration_secs;
     const durMemo = dur != null ? (dur <= 180 ? "・180秒以内" : "・180秒以上") : "";
@@ -436,7 +446,24 @@ function buildConfirm() {
     right += `<div class="compat">${targets.length > 1 ? "一括生成：" : ""}` +
       targets.map((t) => `<span class="compat-badge">${COMPAT[t]}</span>`).join("") + "</div>";
   }
+  if (targets.includes("niconico")) {
+    right += `<button id="audio-spec-toggle" class="text-button">▶ 音質仕様の仕組み</button>` +
+      `<div id="audio-spec" class="audio-spec" hidden>` +
+      `ニコニコでは、投稿した音声の形式や周波数によってサーバー側で作られる音質が変わります。` +
+      `88.2/96kHz以上で投稿すると高音質576kbps、256kbps以上（またはPCM/FLAC）で320kbps、` +
+      `192kbps以上で192kbps、128kbps以上で128kbpsが生成され、64kbpsは常に作られます。` +
+      `上位が生成されると同じ区分の下位（320/128kbps）は作られません。` +
+      `やんでれんこは、素材が88.2/96kHz以上のときは自動で576kbpsを狙い、` +
+      `それ以外は推奨の安定基準（48kHz・192kbps）にまとめます。` +
+      `サーバー側の生成仕様は条件によって変わるため、配信音質を保証するものではありません。</div>`;
+  }
   $("confirm-right").innerHTML = right;
+  const specToggle = $("audio-spec-toggle");
+  if (specToggle) specToggle.addEventListener("click", () => {
+    const spec = $("audio-spec");
+    spec.hidden = !spec.hidden;
+    specToggle.textContent = (spec.hidden ? "▶" : "▼") + " 音質仕様の仕組み";
+  });
   const showAdvanced = workbench || level !== "omakase";
   $("advanced-toggle").hidden = !showAdvanced;
   if (workbench) {
