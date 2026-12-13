@@ -346,7 +346,8 @@ pub struct EncodeSettings {
     /// Audio delay in milliseconds (positive = audio later).
     pub audio_offset_ms: i64,
     pub hardware: HardwareEncoder,
-    /// Tone-map HDR input to BT.709 SDR (needs an ffmpeg built with zscale).
+    /// Tone-map HDR input to BT.709 SDR. Uses zscale when the local
+    /// ffmpeg has it, otherwise a tonemap-only fallback chain.
     pub hdr_tonemap: bool,
     /// Extra ffmpeg arguments appended before the output (detailed mode).
     pub custom_args: Vec<String>,
@@ -819,11 +820,18 @@ pub fn resolve(
     }
     filters.push("setsar=1".to_owned());
     if probe.is_hdr() && settings.hdr_tonemap {
-        filters.push(
-            "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
-             tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
-                .replace(char::is_whitespace, ""),
-        );
+        if ffmpeg_has_filter("zscale") {
+            filters.push(
+                "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,\
+                 tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+                    .replace(char::is_whitespace, ""),
+            );
+        } else {
+            // ffmpeg builds without libzimg have no zscale filter; fall
+            // back to tonemap alone so HDR input still encodes.
+            filters
+                .push("format=gbrpf32le,tonemap=tonemap=hable:desat=0,format=yuv420p".to_owned());
+        }
     } else {
         filters.push("format=yuv420p".to_owned());
     }
@@ -1555,6 +1563,22 @@ fn binary_version(name: &str) -> Option<String> {
         .lines()
         .next()
         .map(str::to_owned)
+}
+
+/// Whether the local ffmpeg provides a filter (cached; some builds
+/// lack zscale, which HDR tone-mapping would otherwise require).
+pub fn ffmpeg_has_filter(name: &str) -> bool {
+    use std::sync::OnceLock;
+    static FILTERS: OnceLock<String> = OnceLock::new();
+    let list = FILTERS.get_or_init(|| {
+        Command::new(find_binary("ffmpeg"))
+            .args(["-hide_banner", "-filters"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default()
+    });
+    list.lines()
+        .any(|l| l.split_whitespace().nth(1) == Some(name))
 }
 
 pub fn check_binaries() -> BinaryStatus {
