@@ -288,6 +288,7 @@ fn run_target(
         *job.child_slot.lock().unwrap() = Some(child);
 
         let mut parser = ProgressParser::new();
+        let mut tail: Vec<String> = Vec::new();
         let pass_index = pass.as_ref().map(|(n, _)| n - 1).unwrap_or(0) as f64;
         for line in BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
@@ -308,6 +309,10 @@ fn run_target(
                     }),
                 );
             } else if !line.contains('=') && !line.trim().is_empty() {
+                tail.push(line.clone());
+                if tail.len() > 8 {
+                    tail.remove(0);
+                }
                 let _ = job.app.emit("encode-log", line);
             }
         }
@@ -320,7 +325,10 @@ fn run_target(
             }
             Some(Ok(s)) => {
                 cleanup_partial_output(&output);
-                return Err(format!("ffmpeg が異常終了しました ({s})"));
+                return Err(format!(
+                    "ffmpeg が異常終了しました ({s})\n{}",
+                    tail.join("\n")
+                ));
             }
             Some(Err(e)) => {
                 cleanup_partial_output(&output);
