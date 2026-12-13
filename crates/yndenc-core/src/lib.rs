@@ -756,9 +756,23 @@ pub fn resolve(
     let crf = settings
         .crf
         .unwrap_or_else(|| settings.preset.default_crf());
-    let audio_bitrate_kbps = settings
-        .audio_bitrate_kbps
-        .unwrap_or_else(|| settings.preset.default_audio_kbps());
+    // Hi-res auto: when the source audio is 88.2/96kHz or above and the
+    // user has not pinned a bitrate (omakase/quality/audio presets, not
+    // the size preset, and not a platform that unifies to 48kHz), keep
+    // the sample rate and aim for Niconico's 576kbps server tier, which
+    // is generated for 88.2/96kHz submissions (FAQ 5685).
+    let hi_res_auto = !has_external_audio
+        && !settings.unify_sample_rate_48k
+        && settings.audio_bitrate_kbps.is_none()
+        && settings.preset != Preset::Size
+        && probe.audio_sample_rate.is_some_and(|r| r >= 88_200);
+    let audio_bitrate_kbps = if hi_res_auto {
+        576
+    } else {
+        settings
+            .audio_bitrate_kbps
+            .unwrap_or_else(|| settings.preset.default_audio_kbps())
+    };
 
     let cap = [
         settings.max_video_bitrate_kbps,
@@ -770,7 +784,14 @@ pub fn resolve(
     .flatten()
     .min();
 
-    let sample_rate = if has_external_audio || settings.unify_sample_rate_48k {
+    let sample_rate = if hi_res_auto {
+        // Deliver at 88.2/96kHz (the rates the 576kbps tier is served at);
+        // anything higher is brought down to 96kHz.
+        match probe.audio_sample_rate {
+            Some(rate) if rate >= 96_000 => 96_000,
+            _ => 88_200,
+        }
+    } else if has_external_audio || settings.unify_sample_rate_48k {
         48_000
     } else {
         match probe.audio_sample_rate {
@@ -849,6 +870,9 @@ pub struct PostAssessment {
     pub output_width: u32,
     pub output_height: u32,
     pub output_fps: f64,
+    /// Planned output audio sample rate / bitrate (for the confirm UI).
+    pub output_sample_rate: u32,
+    pub output_audio_kbps: u32,
 }
 
 /// Predict short vs normal posting and the server encode tiers for the
@@ -942,10 +966,12 @@ pub fn assess_post(
     video_tiers.push("360p".into());
     video_tiers.push("144p".into());
 
-    // Server audio tier from the planned AAC output. (576kbps needs a
-    // 88.2/96kHz submission, which the detailed FAQ tells us not to make:
-    // sample rate max 48kHz. So 320kbps is the practical ceiling here.)
-    let audio_tier_kbps = if plan.audio_bitrate_kbps >= 256 {
+    // Server audio tier from the planned AAC output (FAQ 5685):
+    // 576kbps is generated for 88.2/96kHz submissions, 320kbps for
+    // PCM/FLAC or >=256kbps, then 192/128, with 64kbps always.
+    let audio_tier_kbps = if plan.sample_rate >= 88_200 {
+        576
+    } else if plan.audio_bitrate_kbps >= 256 {
         320
     } else if plan.audio_bitrate_kbps >= 192 {
         192
@@ -965,6 +991,8 @@ pub fn assess_post(
         output_width: w,
         output_height: h,
         output_fps: plan.fps,
+        output_sample_rate: plan.sample_rate,
+        output_audio_kbps: plan.audio_bitrate_kbps,
     }
 }
 
@@ -1665,6 +1693,32 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(resolve(&p, &s, false).fps, 30.0);
+    }
+
+    #[test]
+    fn hi_res_source_aims_for_576kbps_tier() {
+        let mut p = probe();
+        p.audio_sample_rate = Some(96_000);
+        let plan = resolve(&p, &EncodeSettings::default(), false);
+        assert_eq!(plan.sample_rate, 96_000);
+        assert_eq!(plan.audio_bitrate_kbps, 576);
+        let a = assess_post(&p, &EncodeSettings::default(), false);
+        assert_eq!(a.audio_tier_kbps, 576);
+        assert_eq!(a.output_sample_rate, 96_000);
+        // 192kHz comes down to 96kHz (the rate the tier is served at).
+        p.audio_sample_rate = Some(192_000);
+        assert_eq!(resolve(&p, &EncodeSettings::default(), false).sample_rate, 96_000);
+        // Size preset and 48kHz-unifying platforms stay at the standard.
+        let size = EncodeSettings { preset: Preset::Size, ..Default::default() };
+        let plan = resolve(&p, &size, false);
+        assert_eq!((plan.sample_rate, plan.audio_bitrate_kbps), (48_000, 192));
+        let yt = settings_for_platform(&EncodeSettings::default(), Platform::Youtube, &p);
+        let plan = resolve(&p, &yt, false);
+        assert_eq!(plan.sample_rate, 48_000);
+        // Ordinary 48kHz source: standard 192kbps.
+        p.audio_sample_rate = Some(48_000);
+        let plan = resolve(&p, &EncodeSettings::default(), false);
+        assert_eq!((plan.sample_rate, plan.audio_bitrate_kbps), (48_000, 192));
     }
 
     #[test]
