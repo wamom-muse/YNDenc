@@ -1707,9 +1707,15 @@ mod tests {
         assert_eq!(a.output_sample_rate, 96_000);
         // 192kHz comes down to 96kHz (the rate the tier is served at).
         p.audio_sample_rate = Some(192_000);
-        assert_eq!(resolve(&p, &EncodeSettings::default(), false).sample_rate, 96_000);
+        assert_eq!(
+            resolve(&p, &EncodeSettings::default(), false).sample_rate,
+            96_000
+        );
         // Size preset and 48kHz-unifying platforms stay at the standard.
-        let size = EncodeSettings { preset: Preset::Size, ..Default::default() };
+        let size = EncodeSettings {
+            preset: Preset::Size,
+            ..Default::default()
+        };
         let plan = resolve(&p, &size, false);
         assert_eq!((plan.sample_rate, plan.audio_bitrate_kbps), (48_000, 192));
         let yt = settings_for_platform(&EncodeSettings::default(), Platform::Youtube, &p);
