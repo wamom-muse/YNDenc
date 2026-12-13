@@ -34,7 +34,7 @@ YNDenc CLI - ニコニコ動画向けエンコーダー（つんでれんこ思�
       --max-bitrate <kbps> 映像ビットレート上限
       --audio-kbps <kbps> 音声ビットレート（既定192、音質優先320）
       --offset-ms <ms>    音ズレ補正（正で音声を遅らせる）
-      --hw <name>         ハードウェアエンコード: nvenc | qsv | amf | videotoolbox
+      --hw <name>         ハードウェアエンコード: nvenc | qsv | amf
       --2pass             2パスエンコード
       --config <path>     user_setting.toml の場所
       --targets <list>    出力先をカンマ区切り（nico,yt,x。既定nico）
